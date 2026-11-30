@@ -37,8 +37,6 @@ An amifuse error message (SystemExit with a string) is echoed to stderr.
 import os
 import sys
 
-import amifuse_fixes  # noqa: F401
-
 FI_CMD    = os.environ.get("FI_CMD", "none")
 FI_LO     = int(os.environ.get("FI_LO", "0"))
 FI_HI     = int(os.environ.get("FI_HI", str(2**31)))

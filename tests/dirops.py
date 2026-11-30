@@ -25,8 +25,6 @@ import random
 import sys
 from pathlib import Path
 
-import amifuse_fixes  # noqa: F401
-
 import amifuse.fuse_fs as ff
 
 ACTION_RENAME_DISK = 9
