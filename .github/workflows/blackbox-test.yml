@@ -15,7 +15,6 @@ on:
       - tests/directorychains.py
       - tests/deldirloss.py
       - tests/pfs3img.py
-      - tests/amifuse_fixes.py
       - tests/fi.py
       - tests/requirements.txt
       - .github/workflows/blackbox-test.yml

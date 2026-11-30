@@ -19,7 +19,6 @@ import tempfile
 import time
 
 from amifuse.fuse_fs import HandlerBridge
-import amifuse_fixes  # noqa: F401
 
 
 def read_file(bridge, name):

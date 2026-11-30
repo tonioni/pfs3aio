@@ -160,9 +160,7 @@ cannot be satisfied by leftovers of another one.
 `fi.py` is the fault-injection / crash harness the suite drives; see its docstring
 for the `FI_*` knobs (`FI_SKIP` and `FI_PROGRESS` are what let faults and kills
 land mid-operation). It hooks the classic, 64-bit TD and NSD (`NSCMD_TD_*64`)
-transfer commands; supermode images use the NSD ones. `amifuse_fixes.py` makes the
-handler use AmiFUSE's deferred timer.device and frees the vamos memory pools before
-the runtime shuts down (see its docstring).
+transfer commands; supermode images use the NSD ones.
 
 ## timer writeback regression
 

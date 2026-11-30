@@ -32,8 +32,6 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
 
-import amifuse_fixes  # noqa: E402,F401
-
 ACTION_CHANGE_FILE_POSITION64 = 8001
 ACTION_GET_FILE_POSITION64 = 8002
 ACTION_CHANGE_FILE_SIZE64 = 8003

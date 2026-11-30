@@ -8,5 +8,5 @@
 amitools[vamos]==0.9.1
 machine68k==0.5.2
 greenlet==3.5.6
-amifuse==1.0.0
+amifuse==1.0.1
 fusepy==3.0.1
