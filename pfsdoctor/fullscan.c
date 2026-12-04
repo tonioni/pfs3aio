@@ -676,6 +676,10 @@ error_t BuildRext(c_extensionblock_t *rext)
 	r->fnsize = FNSIZE - 1;
 	/* the DosEnvec stored at format time went with the old block */
 	rbl->options &= ~MODE_STORED_GEOM;
+	/* the epoch of the old extension is gone: no index written so far is
+	 * valid */
+	if (rbl->options & MODE_INDEXING)
+		r->index_epoch = rbl->datestamp + 1;
 	r->root_date[0] = time.ds_Days;
 	r->root_date[1] = time.ds_Minute;
 	r->root_date[2] = time.ds_Tick;

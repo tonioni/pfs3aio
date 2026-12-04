@@ -85,6 +85,25 @@ c_extensionblock_t rext = { 0 };
 bool redosyntax;
 bool aborting = 0;	// used by break trap
 
+/* indexed directories of the last directory check (PFS\3) */
+static struct
+{
+	bool done;
+	uint32 multi, indexed, toolarge, errors;
+} ixstats;
+
+/* state of a directory of more blocks */
+#define IXS_INDEXED 0
+#define IXS_NONE 1
+#define IXS_TOOLARGE 2
+#define IXS_ERROR 3
+
+static const char *optnames[] = {
+	"HARDDISK", "SPLITTED_ANODES", "DIR_EXTENSION", "DELDIR", "SIZEFIELD", "EXTENSION",
+	"DATESTAMP", "SUPERINDEX", "SUPERDELDIR", "EXTROVING", "LONGFN", "LARGEFILE",
+	"STORED_GEOM", "INDEXING"
+};
+
 /**************************************
  * Protos
  **************************************/
@@ -102,6 +121,11 @@ static error_t RepairDeldir(void);
 static bool dd_CheckBlock(uint32 bloknr, int seqnr);
 static error_t RepairDirTree(void);
 static error_t RepairDir(struct direntry *de, c_dirblock_t *parent);
+static error_t CheckIndex(uint32 mainanodenr);
+static void CountIndex(uint32 blocks, int state);
+static void ShowDiskOptions(void);
+static void ShowVolumeInfo(void);
+static void ShowIndexStats(void);
 static error_t RepairDirBlock(uint32 bloknr, uint32 anodenr, uint32 parent);
 static error_t RepairDirEntry(struct direntry *de, c_dirblock_t *dirblk);
 static error_t RepairFile(struct direntry *de, c_dirblock_t *parent);
@@ -193,6 +217,7 @@ error_t StandardScan(uint32 opties)
 
 	/* init stats */
 	memset(&stats, 0, sizeof(stats));
+	memset(&ixstats, 0, sizeof(ixstats));
 	return mainStandardScan(flags);
 }
 
@@ -248,6 +273,7 @@ static error_t mainStandardScan(uint32 flags)
 	volume.showmsg("Disk formatted with ");
 	volume.showmsg("%s", bericht);
 	volume.showmsg("\n");
+	ShowVolumeInfo();
 
 	if (ss.info) {
 		exitStandardScan(e_none);
@@ -271,6 +297,8 @@ static error_t mainStandardScan(uint32 flags)
 			break;
 		ss.pass++; 
 	}
+
+	ShowIndexStats();
 
 	if (ss.stage != finished)
 		return e_max_pass_exceeded;
@@ -815,7 +843,7 @@ bool IsRootBlock(rootblock_t *r)
 	ULONG modemask;
 
 	// check rootblock type
-	if (r->disktype != ID_PFS_DISK && r->disktype != ID_PFS2_DISK) {
+	if (r->disktype != ID_PFS_DISK && r->disktype != ID_PFS2_DISK && r->disktype != ID_PFS3_DISK) {
 		if (ss.verbose)
 			volume.showmsg("Unexpected rootblock id 0x%08lx\n", r->disktype);
 		return false;
@@ -846,11 +874,20 @@ static error_t CheckRootBlock(void)
 	modemask = MODE_HARDDISK + MODE_SPLITTED_ANODES + MODE_DIR_EXTENSION
 			 + MODE_DELDIR + MODE_SIZEFIELD + MODE_EXTENSION + MODE_DATESTAMP
 			 + MODE_SUPERINDEX + MODE_SUPERDELDIR + MODE_EXTROVING + MODE_LONGFN
-			 + MODE_LARGEFILE + MODE_STORED_GEOM;
+			 + MODE_LARGEFILE + MODE_STORED_GEOM + MODE_INDEXING;
+
+	ShowDiskOptions();
 
 	if (rbl->options & ~modemask)
 	{
 		adderror("Unknown options enabled. Ask for an upgrade.");
+		return e_options_error;
+	}
+
+	/* indexed directories exist on PFS\3 only, and PFS\3 always has them */
+	if ((rbl->disktype == ID_PFS3_DISK) != !!(rbl->options & MODE_INDEXING))
+	{
+		adderror("Indexed directories (MODE_INDEXING) and disk type PFS\\3 do not match");
 		return e_options_error;
 	}
 
@@ -873,12 +910,11 @@ static error_t CheckRootBlock(void)
 	volume.showmsg("Checking disk ");
 	volume.showmsg("%s", volume.diskname);
 	volume.showmsg("\n");
-	volume.showmsg("Option mask: %08lx\n", rbl->options);
 	volume.showmsg("Reserved blocksize: %lu\n", rbl->reserved_blksize);
 	volume.showmsg("Reserved block cluster: %lu\n", rbl->rblkcluster);
 
 	resblocksize = 1024;
-	if (rbl->disktype == ID_PFS2_DISK) {
+	if (rbl->disktype != ID_PFS_DISK) {
 		if (volume.disksize > MAXDISKSIZE4K) {
 			adderror("Too large (>1.6TB) partition size");
 			return e_options_error;
@@ -1085,6 +1121,13 @@ static error_t GetRext(void)
 				rbl->extension = bloknr;
 				if ((error = GetRext()))
 					return error;
+				/* an older copy holds an older epoch: no index written so
+				 * far is valid */
+				if (rbl->options & MODE_INDEXING)
+				{
+					rext.data->index_epoch = rbl->datestamp + 1;
+					volume.writeblock((cachedblock_t *)&rext);
+				}
 				if (rbl->options & MODE_SUPERINDEX)
 					NewestBlocks(SBLKID, rext.data->superindex, MAXSUPER + 1, "Superindex");
 				if (rbl->options & MODE_SUPERDELDIR)
@@ -1209,6 +1252,66 @@ bool GetPFS2Revision(char *vstring)
 	sprintf(vstring, "%s %d.%d", buf, ver, rev);
 
 	return true;
+}
+
+/* disk type and option flags of the rootblock */
+static void ShowDiskOptions(void)
+{
+	char type[16];
+	int i, n = 0;
+	UBYTE c;
+
+	for (i = 24; i >= 0; i -= 8)
+	{
+		c = rbl->disktype >> i;
+		if (c < 0x20)
+		{
+			type[n++] = '\\';
+			if (c >= 10)
+				type[n++] = '0' + c / 10;
+			c = '0' + c % 10;
+		}
+		type[n++] = c;
+	}
+	type[n] = 0;
+	volume.showmsg("Disk type: %s\n", type);
+	volume.showmsg("Option mask: %08lx", rbl->options);
+	for (i = 0; i < sizeof(optnames) / sizeof(optnames[0]); i++)
+		if (rbl->options & (1UL << i))
+			volume.showmsg(" %s", optnames[i]);
+	volume.showmsg("\n");
+}
+
+/* settings of the rootblock extension */
+static void ShowVolumeInfo(void)
+{
+	if (rbl->options & MODE_SUPERDELDIR)
+		volume.showmsg("Deldir size: %lu\n", (ULONG)rext.data->deldirsize);
+	volume.showmsg("Indexing: %s\n", rbl->options & MODE_INDEXING ? "on" : "off");
+}
+
+/* indexed directories found by the last directory check */
+static void ShowIndexStats(void)
+{
+	uint32 waiting;
+
+	if (!ixstats.done || !(rbl->options & MODE_INDEXING))
+		return;
+	if (!ixstats.multi)
+	{
+		volume.showmsg("Directories: %lu, all in one block, none needs an index\n",
+			(ULONG)stats.numdirs);
+		return;
+	}
+	volume.showmsg(ixstats.indexed == ixstats.multi ? "Directories: %lu, %lu of more blocks, all %lu indexed\n" :
+		"Directories: %lu, %lu of more blocks, %lu indexed\n", (ULONG)stats.numdirs, ixstats.multi, ixstats.indexed);
+	waiting = ixstats.multi - ixstats.indexed - ixstats.toolarge - ixstats.errors;
+	if (waiting)
+		volume.showmsg("Without an index: %lu, the handler indexes them after a lookup in them\n", waiting);
+	if (ixstats.toolarge)
+		volume.showmsg("Too large for an index: %lu\n", ixstats.toolarge);
+	if (ixstats.errors)
+		volume.showmsg("Index errors: %lu, REPAIR drops these indexes\n", ixstats.errors);
 }
 
 
@@ -1660,6 +1763,25 @@ static void addfileerror(char *errortxt,...)
 	va_end(parms);
 }
 
+/* count a directory of more blocks for the summary, VERBOSE names it */
+static void CountIndex(uint32 blocks, int state)
+{
+	static const char *states[] = { "indexed", "no index yet", "too large for an index", "index error" };
+
+	ixstats.multi++;
+	if (state == IXS_INDEXED)
+		ixstats.indexed++;
+	else if (state == IXS_TOOLARGE)
+		ixstats.toolarge++;
+	else if (state == IXS_ERROR)
+		ixstats.errors++;
+	if (ss.verbose)
+	{
+		GetObjectName();
+		volume.showmsg("%s: %lu blocks, %s\n", objectname, (ULONG)blocks, states[state]);
+	}
+}
+
 /* Check directory tree. Track bitmap if needed.
  * Returns fatal error (0 = e_none. continue and errors fixed)
  */
@@ -1671,9 +1793,11 @@ static error_t RepairDirTree(void)
 
 	volume.status(0, "root", 256);
 	volume.showmsg("Starting directory check\n");
+	memset(&ixstats, 0, sizeof(ixstats));
 	pushdirstack(&stackbottom);
 	error = RepairDir(NULL, NULL);	
 	popdirstack();
+	ixstats.done = !error && !aborting;
 	return error;
 }
 
@@ -1793,7 +1917,248 @@ static error_t RepairDir(struct direntry *de, c_dirblock_t *parent)
 			return error;
 	}
 
+	if (rbl->disktype == ID_PFS3_DISK)
+		return CheckIndex(mainanodenr);
 	return e_none;
+}
+
+/* Hash of a dstring name as the handler's NameHash: bytes uppercased the way
+ * intltoupper does it, h = h * 33 + c
+ */
+static uint32 NameHash(UBYTE *dstr)
+{
+	uint32 h = 0;
+	UBYTE len = *dstr++, c;
+
+	while (len--)
+	{
+		c = *dstr++;
+		if ((c >= 0x61 && c <= 0x7a) || (c >= 0xe0 && c <= 0xf6) || (c >= 0xf8 && c <= 0xfe))
+			c -= 0x20;
+		h = (h << 5) + h + c;
+	}
+	return h;
+}
+
+static int CmpAnode(const void *a, const void *b)
+{
+	uint32 x = *(const uint32 *)a, y = *(const uint32 *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+/* The index or root block with tag at anode nr of the directory, read into
+ * blk; false if it is not one
+ */
+static bool LoadDirNode(uint32 nr, UWORD tag, uint32 mainanodenr, uint32 max, uint32 epoch,
+	c_dirblock_t *blk)
+{
+	canode_t node;
+	struct ixnode *n = (struct ixnode *)blk->data->entries;
+	uint32 i;
+
+	if (!nr || !GetAnode(&node, nr, false) || volume.getblock((cachedblock_t *)blk, node.blocknr))
+		return false;
+	if (blk->data->not_used != tag || blk->data->anodenr != mainanodenr || n->zero ||
+		n->count > max || blk->data->datestamp < epoch)
+		return false;
+	/* the key of the first item is not used: it takes every lower hash */
+	for (i = 2; i < n->count; i++)
+		if (n->item[i].key <= n->item[i - 1].key)
+			return false;
+	return true;
+}
+
+/* Check an indexed directory (PFS\3): the first block has tag 0 and names
+ * the index, an index block or a root block over index blocks, with items
+ * sorted by key. Each item names a leaf (tag IXT_LEAF) whose entries are
+ * sorted by hash within the range of the item, and every block of the
+ * chain but the first is a leaf of the index or one of its index and root
+ * blocks. A directory without an index has blocks with tag 0, and leaves
+ * and index or root blocks that an unfinished reindex left. An
+ * index or root block written before indexing was last switched on
+ * (index_epoch) is not valid.
+ * Repair drops the index: the first block names none, and the index, root
+ * and leaf blocks become blocks with tag 0, which the handler scans as
+ * before.
+ */
+static error_t CheckIndex(uint32 mainanodenr)
+{
+	canode_t node;
+	c_dirblock_t head, blk, root, idx;
+	struct direntry *de;
+	struct ixnode *ixr, *ixi, one;
+	uint32 anodenr, ptr, guard, max, nleaves = 0, nparts, j, i, key, prev, lo, hi, *leaves = NULL,
+		*parts = NULL, nblocks = 0;
+	bool valid = true, first, inrange, lohas;
+	/* without the extension that holds the epoch no index is valid */
+	uint32 epoch = rext.data ? rext.data->index_epoch : rbl->datestamp + 1;
+	error_t error = e_none;
+
+	root.data = idx.data = NULL;
+	head.data = pfscalloc(1, SIZEOF_RESBLOCK);
+	blk.data = pfscalloc(1, SIZEOF_RESBLOCK);
+	max = (SIZEOF_RESBLOCK - offsetof(dirblock_t, entries) - sizeof(struct ixnode)) / sizeof(struct ixitem);
+	if (!head.data || !blk.data)
+		goto done;
+	head.mode = blk.mode = root.mode = idx.mode = check;
+
+	if (!GetAnode(&node, mainanodenr, false) || volume.getblock((cachedblock_t *)&head, node.blocknr))
+		goto done;
+	ptr = IX_INDEX(head.data);
+	if (head.data->not_used)
+		valid = false;
+
+	/* the root block, or the single index block it stands for */
+	nparts = 0;
+	if (valid && ptr)
+	{
+		/* the buffers of an index, only for a directory that names one */
+		root.data = pfscalloc(1, SIZEOF_RESBLOCK);
+		idx.data = pfscalloc(1, SIZEOF_RESBLOCK);
+		parts = pfscalloc(max + 1, sizeof(uint32));
+		if (!root.data || !idx.data || !parts)
+			goto done;
+		if (LoadDirNode(ptr, IXT_ROOT, mainanodenr, max, epoch, &root))
+		{
+			ixr = (struct ixnode *)root.data->entries;
+			if (!ixr->count)
+				valid = false;
+		}
+		else
+		{
+			one.count = 1;
+			ixr = &one;
+		}
+		/* each index block names at most max leaves */
+		if (valid && !(leaves = pfscalloc(ixr->count * max + 1, sizeof(uint32))))
+			goto done;
+		for (j = 0; valid && j < ixr->count; j++)
+		{
+			parts[nparts++] = ixr == &one ? ptr : ixr->item[j].anodenr;
+			if (!LoadDirNode(parts[nparts - 1], IXT_INDEX, mainanodenr, max, epoch, &idx))
+			{
+				valid = false;
+				break;
+			}
+			ixi = (struct ixnode *)idx.data->entries;
+			if ((ixr->count > 1 && !ixi->count) ||
+				(ixr != &one && j && ixi->count && ixi->item[0].key < ixr->item[j].key) ||
+				(ixr != &one && j && ixi->count > 1 && ixi->item[1].key <= ixr->item[j].key))
+			{
+				valid = false;
+				break;
+			}
+			for (i = 0; valid && i < ixi->count; i++)
+			{
+				/* the range of the item: from its key, the first item of an
+				 * index block from its root item, the very first one from 0 */
+				lohas = i || (ixr != &one && j);
+				lo = i ? ixi->item[i].key : (ixr != &one ? ixr->item[j].key : 0);
+				hi = i + 1 < ixi->count ? ixi->item[i + 1].key :
+					(ixr != &one && j + 1 < ixr->count ? ixr->item[j + 1].key : 0);
+				inrange = i + 1 < ixi->count || (ixr != &one && j + 1 < ixr->count);
+				if (!GetAnode(&node, ixi->item[i].anodenr, false) ||
+					volume.getblock((cachedblock_t *)&blk, node.blocknr) ||
+					blk.data->not_used != IXT_LEAF || blk.data->anodenr != mainanodenr)
+				{
+					valid = false;
+					break;
+				}
+				leaves[nleaves++] = ixi->item[i].anodenr;
+				first = true;
+				prev = 0;
+				for (de = FIRSTENTRY(&blk); de->next; de = NEXTENTRY(de))
+				{
+					key = NameHash(&de->nlength);
+					if ((!first && key < prev) || (lohas && key < lo) || (inrange && key >= hi))
+						valid = false;
+					prev = key;
+					first = false;
+				}
+			}
+		}
+	}
+	if (nleaves > 1)
+		qsort(leaves, nleaves, sizeof(uint32), CmpAnode);
+	for (i = 1; i < nleaves; i++)
+		if (leaves[i] == leaves[i - 1])
+			valid = false;
+
+	/* the other blocks */
+	guard = MaxAnodeChain();
+	GetAnode(&node, mainanodenr, false);
+	for (anodenr = node.next; anodenr && guard--; anodenr = node.next)
+	{
+		if (!GetAnode(&node, anodenr, false) || volume.getblock((cachedblock_t *)&blk, node.blocknr))
+			goto done;
+		nblocks++;
+		if (!ptr)
+		{
+			/* without an index: tag 0, or a leaf or meta block that an
+			 * unfinished reindex left */
+			if (blk.data->not_used && blk.data->not_used != IXT_LEAF && !IX_ISMETA(blk.data))
+				valid = false;
+			continue;
+		}
+		if (IX_ISMETA(blk.data))
+		{
+			for (j = 0; j < nparts && parts[j] != anodenr; j++)
+				;
+			if (anodenr != ptr && j == nparts)
+				valid = false;
+			continue;
+		}
+		/* an empty block with tag 0 that the handler could not free yet */
+		if (!blk.data->not_used && !blk.data->entries[0])
+			continue;
+		if (blk.data->not_used != IXT_LEAF ||
+			!nleaves || !bsearch(&anodenr, leaves, nleaves, sizeof(uint32), CmpAnode))
+			valid = false;
+	}
+
+	if (valid && ptr)
+	{
+		CountIndex(nblocks + 1, IXS_INDEXED);
+		goto done;
+	}
+	/* no valid index: an error in check, else the handler indexes it unless too long */
+	if (nblocks)
+		CountIndex(nblocks + 1, !valid && mode != repair ? IXS_ERROR :
+			nblocks > max * max * 3 / 8 ? IXS_TOOLARGE : IXS_NONE);
+	if (valid)
+		goto done;
+	if (mode != repair)
+	{
+		addfileerror("Directory index does not agree with the directory blocks");
+		goto done;
+	}
+	fixedfileerror("Directory index dropped, the directory is scanned");
+	head.data->not_used = 0;
+	IX_INDEX(head.data) = 0;
+	volume.writeblock((cachedblock_t *)&head);
+	/* the index, root and leaf blocks become blocks with tag 0 */
+	guard = MaxAnodeChain();
+	GetAnode(&node, mainanodenr, false);
+	for (anodenr = node.next; anodenr && guard--; anodenr = node.next)
+	{
+		if (!GetAnode(&node, anodenr, false) || volume.getblock((cachedblock_t *)&blk, node.blocknr))
+			break;
+		if (blk.data->not_used)
+		{
+			blk.data->not_used = 0;
+			volume.writeblock((cachedblock_t *)&blk);
+		}
+	}
+
+done:
+	pfsfree(head.data);
+	pfsfree(blk.data);
+	pfsfree(root.data);
+	pfsfree(idx.data);
+	pfsfree(leaves);
+	pfsfree(parts);
+	return error;
 }
 
 /* Is there a usable entry at 'de'? The entry chain is walked by adding

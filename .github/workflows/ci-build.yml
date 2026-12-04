@@ -168,7 +168,7 @@ jobs:
         env:
           HANDLER: ${{ matrix.handler }}
           SETLARGEFILE: ${{ matrix.setlargefile }}
-        run: python3 tests/pfsdoctor_damage.py --handler "$HANDLER" --doctor pfsdoctor/pfsdoctor --limit 180 ${SETLARGEFILE:+--largefile "$SETLARGEFILE"}
+        run: python3 tests/pfsdoctor_damage.py --handler "$HANDLER" --doctor pfsdoctor/pfsdoctor --setindexing tools/setindexing --limit 180 ${SETLARGEFILE:+--largefile "$SETLARGEFILE"}
 
       - name: Upload the AmigaDOS output
         if: failure() || cancelled()
