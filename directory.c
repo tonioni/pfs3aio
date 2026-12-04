@@ -3919,9 +3919,23 @@ static BOOL AddDirectoryEntry(union objectinfo *dir, struct direntry *newentry,
 	{
 		if (!(blok = NewFirstDirBlock(diranodenr, blok->blk.parent, g)))
 			return FALSE;
+		blok->blk.ownanode = 0;
 		entry = (struct direntry *)&blok->blk.entries;
 		memcpy(entry, newentry, newentry->next);
 		*(UBYTE *)NEXTENTRY(entry) = 0;     // mark end of dirblock
+
+		/* the old first block is behind it now, at the second anode */
+		{
+			struct canode first, second;
+			struct cdirblock *old;
+
+			if (GetAnode(&first, diranodenr, g) && GetAnode(&second, first.next, g) &&
+				(old = LoadDirBlock(second.blocknr, g)) && old->blk.ownanode != second.nr)
+			{
+				old->blk.ownanode = second.nr;
+				MakeBlockDirty((struct cachedblock *)old, g);
+			}
+		}
 
 	}
 
