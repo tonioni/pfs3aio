@@ -295,6 +295,7 @@ int stcu_d(char *out, unsigned int val);
 
 /* Cache hashing table mask values for dir and anode */
 #define HASHM_DIR 0x1f
+#define ANBLK_RECENT 8	/* a power of two */
 #define HASHM_ANODE 0x7
 
 
@@ -432,6 +433,7 @@ struct anode_data_s
   ULONG *anblkbitmap;       /* anodeblock full-flag bitmap */
   ULONG anblkbitmapsize;    /* size of anblkbitmap */
   ULONG maxanseqnr;         /* current maximum anodeblock seqnr */
+  struct canodeblock *recent[ANBLK_RECENT]; /* anode blocks found last, by seqnr */
 };
 
 

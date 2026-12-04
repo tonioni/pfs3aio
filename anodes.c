@@ -601,6 +601,15 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 
 	if (!andata.indexperblock)
 		return NULL;
+
+	/* one found lately, if its cache buffer still holds it */
+	ablock = andata.recent[seqnr & (ANBLK_RECENT - 1)];
+	if (ablock && ablock->blk.id == ABLKID && ablock->blk.seqnr == seqnr && ablock->volume == volume &&
+		ablock->blocknr)
+	{
+		MakeLRU(ablock);
+		return ablock;
+	}
 	temp = divide (seqnr, andata.indexperblock);
 
 	/* not in cache, put it in */
@@ -621,7 +630,7 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 	/* check cache */
 	ablock = (struct canodeblock *)CheckCache (volume->anblks, HASHM_ANODE, blocknr, g);
 	if (ablock)
-		return ablock;
+		return andata.recent[seqnr & (ANBLK_RECENT - 1)] = ablock;
 
 	if (!(ablock = (struct canodeblock *)AllocLRU(g)))
 	{
@@ -657,7 +666,7 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 	ablock->changeflag = FALSE;
 	Hash (ablock, volume->anblks, HASHM_ANODE);
 
-	return ablock;
+	return andata.recent[seqnr & (ANBLK_RECENT - 1)] = ablock;
 }
 
 

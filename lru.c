@@ -206,6 +206,9 @@ static LONG SetLRUSize(globaldata *g, LONG requested, LONG limit)
 	LONG count = g->glob_lrudata.poolsize, i;
 	BOOL warned = FALSE;
 
+	/* buffers may be freed: the anode blocks found lately are looked up again */
+	memset(g->glob_anodedata.recent, 0, sizeof(g->glob_anodedata.recent));
+
 	if (!g->glob_lrudata.reserved_blksize)
 		return 0;
 
@@ -280,6 +283,8 @@ LONG ResizeLRU(globaldata *g, LONG requested)
 void DeallocLRU(globaldata *g)
 {
 	int j;
+
+	memset(g->glob_anodedata.recent, 0, sizeof(g->glob_anodedata.recent));
 	if (g->glob_lrudata.LRUarray) {
 		for(j = 0; j < g->glob_lrudata.poolsize; j++)
 			if (g->glob_lrudata.LRUarray[j])

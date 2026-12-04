@@ -68,6 +68,7 @@ typedef struct globaldata
 	} glob_lrudata;
 	ULONG locknr;
 	struct DosEnvec *dosenvec;
+	struct { void *recent[8]; } glob_anodedata;
 } globaldata;
 
 #define ISLOCKED(blk) ((blk)->used == g->locknr)
