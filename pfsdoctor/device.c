@@ -55,6 +55,7 @@ static struct cacheline *c_GetCacheLine(uint32 bloknr);
  **************************************/
 
 struct cache cache;
+bool aborting = 0;	// set on Ctrl-C, stops writes
 
 /**************************************
  * Cache
@@ -127,7 +128,10 @@ error_t c_WriteBlock(uint8 *data, uint32 bloknr, uint32 bytes)
 	struct cacheline *cl = NULL;
 	error_t error = e_none;
 
+	/* nothing built after Ctrl-C reaches the disk */
 	__chkabort();
+	if (aborting)
+		return e_aborted;
 	for (total=0; total<bytes; total+=volume.blocksize, bloknr++, data+=volume.blocksize)
 	{
 		lineblnr = (bloknr / cache.linesize) * cache.linesize;

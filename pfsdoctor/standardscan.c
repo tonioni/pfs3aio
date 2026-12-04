@@ -83,7 +83,6 @@ char bericht[256];
 rootblock_t *rbl= NULL;
 c_extensionblock_t rext = { 0 };
 bool redosyntax;
-bool aborting = 0;	// used by break trap
 
 /* indexed directories of the last directory check (PFS\3) */
 static struct
@@ -165,14 +164,18 @@ static error_t BuildRootBlock_hub(void);
  * Break function  					L1
  **************************************/
 
-#ifdef __SASC
 int brk(void)
 {
 	aborting = 1;
 	return 0;
 }
 
+/* Ctrl-C stops the scan, which then closes the volume instead of leaving it inhibited */
+#ifdef __SASC
 void __regargs __chkabort(void)
+#else
+__stdargs void __chkabort(void)
+#endif
 {
 	/* Check & clear CTRL_C signal */
 	if(SetSignal(0L,SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
@@ -180,7 +183,6 @@ void __regargs __chkabort(void)
 		brk();
 	}
 }
-#endif
 
 static BOOL FileSizeCheck(ULONG low, ULONG high, ULONG numblocks)
 {
