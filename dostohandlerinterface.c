@@ -239,6 +239,7 @@ static BOOL PacketMutatesFilesystem(struct DosPacket *action)
 			return action->dp_Arg2 != -1;
 		case ACTION_SET_FNSIZE:
 		case ACTION_SET_LARGEFILE:
+		case ACTION_SET_INDEXING:
 			return action->dp_Arg2 != 0;
 		default:
 			return FALSE;
@@ -376,6 +377,10 @@ void NormalCommands(struct DosPacket *action, globaldata *g)
 			break;
 #endif
 
+		case ACTION_SET_INDEXING:
+			action->dp_Res1 = dd_SetIndexing(action, g);
+			break;
+
 #if EXTENDED_PACKETS_OS4
 		/* 64 bit seek and size, values in a struct DosPacket64 */
 		case ACTION_CHANGE_FILE_POSITION64:
@@ -502,6 +507,7 @@ void InhibitedCommands(struct DosPacket *action, globaldata *g)
 
 		case ACTION_SET_FNSIZE:
 		case ACTION_SET_LARGEFILE:
+		case ACTION_SET_INDEXING:
 		case ACTION_FINDINPUT:      // Open(.., MODE_OLDFILE)
 		case ACTION_FINDOUTPUT:     // Open(.., MODE_NEWFILE)
 		case ACTION_FINDUPDATE:     // Open(.., MODE_READWRITE)

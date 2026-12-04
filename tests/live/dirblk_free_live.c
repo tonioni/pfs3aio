@@ -1,4 +1,4 @@
-/* LIVE @src directory.c @func RenameAcrossDirs @func RemoveDirEntry @func CutDirEntry @func UpdateChangedRef
+/* LIVE @src directory.c @func RenameAcrossDirs @func RemoveDirEntry @func CutDirEntry @func ShiftDirEntry @func UpdateChangedRef
  *
  * Lifts the checkout's real RenameAcrossDirs (delete and move to another
  * directory), RemoveDirEntry, CutDirEntry and UpdateChangedRef. A directory
@@ -16,7 +16,10 @@
  *  - a move to another directory takes the lock along to the new entry, so
  *    the emptied source block is freed;
  *  - a failed add (no space in the destination) removes nothing;
- *  - RemoveDirEntry, used by the other callers, still marks the block dirty.
+ *  - RemoveDirEntry, used by the other callers, still marks the block dirty;
+ *  - a leaf of an indexed directory that keeps entries is offered to
+ *    IxMergeLeaf after it is marked dirty, with the new entry of a rename
+ *    tracked; outside an index it is not.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -46,7 +49,8 @@ typedef struct listentry {
 } listentry_t;
 typedef struct { listentry_t le; struct fileinfo nextentry; ULONG nextanode; } lockentry_t;
 struct rootblock { UWORD reserved_blksize; };
-typedef struct globaldata { UWORD locknr; struct rootblock *rootblock; } globaldata;
+typedef struct globaldata { UWORD locknr; struct rootblock *rootblock; UBYTE indexing; struct fileinfo *ixtrack; } globaldata;
+#define IXT_LEAF 0xfffd
 
 #define LOCK(blk) ((blk)->used = g->locknr)
 #define HeadOf(list) ((void *)((list)->mlh_Head))
@@ -76,13 +80,21 @@ static BOOL AddDirectoryEntry(union objectinfo *dir, struct direntry *newentry, 
 	return TRUE;
 }
 static void GetNextEntry(lockentry_t *file, globaldata *g) { (void)g; file->nextentry = next_target; log1('N'); }
+static ULONG NameHash(UBYTE *dstr) { (void)dstr; return 0; }
+static BOOL IxFreeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globaldata *g)
+{ (void)diranodenr; (void)blk; (void)key; (void)g; log1('L'); return TRUE; }
+static struct fileinfo *merge_track;
+static BOOL IxMergeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globaldata *g)
+{ (void)diranodenr; (void)blk; (void)key; merge_track = g->ixtrack; log1('M'); return FALSE; }
 
 static BOOL CutDirEntry(struct fileinfo info, globaldata * g);
+static BOOL ShiftDirEntry(struct fileinfo info, globaldata * g);
 static BOOL UpdateChangedRef(struct fileinfo from, struct fileinfo *to, int diff, globaldata * g);
 
 #include "gen/RenameAcrossDirs.c"		/* the REAL functions from ../../directory.c */
 #include "gen/RemoveDirEntry.c"
 #include "gen/CutDirEntry.c"
+#include "gen/ShiftDirEntry.c"
 #include "gen/UpdateChangedRef.c"
 
 
@@ -197,7 +209,25 @@ int main(void)
 	RemoveDirEntry(from, &gd);
 	CHECK(!strcmp(trace, "D") && FIRSTENTRY(&src)->next == 0, "RemoveDirEntry: dirtied, not freed (trace %s)", trace);
 
+	/* a leaf that keeps entries: dirtied, then offered for a merge */
+	reset(3, 1);
+	gd.indexing = 1;
+	src.blk.not_used = IXT_LEAF;
+	CHECK(del(1) && !strcmp(trace, "DM") && merge_track == NULL && gd.ixtrack == NULL,
+		"leaf keeps entries: dirtied, merge offered (trace %s)", trace);
+	reset(3, 1);
+	src.blk.not_used = IXT_LEAF;
+	add_result.dirblock = &src; add_result.direntry = entry(&src, 2);
+	from.dirblock = &src; from.direntry = entry(&src, 0);
+	merge_track = NULL;
+	CHECK(RenameAcrossDirs(from, &to, &destdir, &result, &gd) && !strcmp(trace, "ADM") && merge_track != NULL &&
+		gd.ixtrack == NULL && result.dirblock == &src, "rename in a leaf: the new entry is tracked (trace %s)", trace);
+	reset(3, 1);
+	gd.indexing = 0;
+	src.blk.not_used = IXT_LEAF;
+	CHECK(del(1) && !strcmp(trace, "D"), "not indexed: no merge (trace %s)", trace);
+
 	if (fails) { printf("dirblk_free_live: %d FAILED\n", fails); return 1; }
-	printf("  PASS: an emptied dirblock is freed once nothing points into it, else marked dirty\n");
+	printf("  PASS: an emptied dirblock is freed once nothing points into it, else marked dirty; a leaf is offered for a merge\n");
 	return 0;
 }

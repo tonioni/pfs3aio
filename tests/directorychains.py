@@ -73,10 +73,12 @@ def make_image(path, driver, dostype):
 
 
 def chain(image, path):
-    """[entries per block] of the directory's chain, first block first."""
+    """[entries per block] of the directory's chain, first block first. The
+    index block of an indexed directory (PFS\\3) has no entries and is left out."""
     img = Image(image)
     try:
-        return [len(e) for _, _, e in img.chain(img.lookup(path))], img.reserved_free, img.bitmap_free()
+        return ([len(e) for _, bn, e in img.chain(img.lookup(path)) if not img.is_index(bn)],
+                img.reserved_free, img.bitmap_free())
     finally:
         img.close()
 

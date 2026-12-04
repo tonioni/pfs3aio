@@ -510,6 +510,9 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 			g->rootblock =
 			g->currentvolume->rootblk = rootblock;
 			g->currentvolume->metadata_error = FALSE;
+			/* the disk may have changed elsewhere: no reindex goes on */
+			g->currentvolume->reindexdir = g->currentvolume->reindexanchor = g->currentvolume->reindexnext = 0;
+			IxForget(0, TRUE, g);
 
 			/* take over filelocks
 			** lockentries: takeover, change taskfield
@@ -671,6 +674,10 @@ struct volumedata *MakeVolumeData (struct rootblock *rootblock, globaldata *g)
 	volume->rootblockchangeflag = FALSE;
 	volume->metadata_error = FALSE;
 	volume->pendingblocks = FALSE;
+	volume->reindexdir = volume->reindexanchor = volume->reindexnext = 0;
+	memset(volume->ixpending, 0, sizeof(volume->ixpending));
+	memset(volume->ixgivenup, 0, sizeof(volume->ixgivenup));
+	volume->ixgiveupnext = 0;
 
 	/* lijsten initieren */
 	for (list = &volume->fileentries; list <= &volume->notifylist; list++)
@@ -1092,7 +1099,9 @@ static void GetExtBlockGeometry(struct rootblock *rootblock, ULONG rblsize, glob
 static WORD IsRBBlock(UBYTE *rbpt)
 {
 	struct rootblock *rootblock = (struct rootblock*)rbpt;
-	if (rootblock->disktype != ID_PFS_DISK && rootblock->disktype != ID_PFS2_DISK)
+	if (rootblock->disktype != ID_PFS_DISK && rootblock->disktype != ID_PFS2_DISK
+		&& rootblock->disktype != ID_PFS3_DISK
+		)
 		return 0;
 	if (rootblock->options == 0 || rootblock->reserved_blksize == 0)
 		return -1; // boot block
@@ -1242,6 +1251,11 @@ static BOOL ProbeRootBlock(struct rootblock **rootblock, globaldata *g)
 
 	// original PFS_DISK with PFS2_DISK features -> don't mount
 	if (rbp->disktype == ID_PFS_DISK && ((rbp->options & MODE_LARGEFILE) || (rbp->reserved_blksize > 1024)))
+	{
+		goto nrd_error;
+	}
+	// indexed directories exist on PFS\3 only, and PFS\3 always has them
+	if ((rbp->disktype == ID_PFS3_DISK) != !!(rbp->options & MODE_INDEXING))
 	{
 		goto nrd_error;
 	}

@@ -100,6 +100,24 @@ static void UpdateAndMotorOff(globaldata *state)
     motors_off++;
 }
 
+/* reindex steps while idle: none to do unless a test sets ixsteps; with
+ * ixdirty one round makes the last step, which leaves the volume dirty */
+static int ixsteps, ixcalls, ixdirty;
+static BOOL IxIdleSteps(globaldata *state)
+{
+    ixcalls++;
+    if (ixdirty)
+    {
+        ixdirty = 0;
+        state->dirty = TRUE;
+        return FALSE;
+    }
+    if (!ixsteps)
+        return FALSE;
+    ixsteps--;
+    return TRUE;
+}
+
 static void Signal(void *task, long mask)
 {
     (void)task;
@@ -160,6 +178,7 @@ static void Reset(void)
     now = first_commit = 0;
     updates = commits = fail_updates = motors_off = deadline_starts = 0;
     aborts = waits = closes = deletes = 0;
+    ixsteps = ixcalls = ixdirty = 0;
 }
 
 static void Complete(struct timerequest *request)
@@ -282,6 +301,28 @@ int main(void)
         Packet(t, TRUE, FALSE);
     assert(!updates && !deadline_starts && !g.flushtimeron);
     puts("  PASS: clean read-only traffic never arms writeback");
+
+    /* reindex steps run only once the activity timeout has passed, keep the
+     * timer going while there is more, and motor off follows the last */
+    Reset();
+    ixsteps = 3;
+    Packet(0, TRUE, FALSE);
+    for (t = 100000; t <= 2000000; t += 100000)
+        Packet(t, FALSE, FALSE);
+    assert(!ixcalls && !motors_off);
+    for (; t <= 6000000 && !motors_off; t += 100000)
+        Packet(t, FALSE, FALSE);
+    assert(ixcalls == 4 && !ixsteps && motors_off == 1 && !updates);
+    puts("  PASS: idle reindex steps wait for the activity timeout and delay motor off");
+
+    /* the last steps leave the volume dirty: committed before motor off */
+    Reset();
+    ixdirty = 1;
+    Packet(0, TRUE, FALSE);
+    for (t = 100000; t <= 6000000 && !motors_off; t += 100000)
+        Packet(t, FALSE, FALSE);
+    assert(ixcalls >= 1 && commits == 1 && motors_off == 1 && !g.dirty);
+    puts("  PASS: steps that leave the volume dirty are committed before motor off");
 
     Reset();
     CloseTimer(NULL, FALSE, &g);
