@@ -4,7 +4,7 @@
 pfsformat DEVICE=DRIVE/K/A,NAME/K/A,NOICONS/S,QUICK/S,DELDIRBLOCKS=DD/K/N,FILENAMESIZE=FNSIZE/K/N,VERIFY/S,RESERVED/K,NOINDEXING/S
 ```
 
-Formats a partition as a PFS3 volume and erases everything on it. It lists the parameters and asks to press Enter first, and Ctrl-C stops it. After the format it prints the size of the reserved area and of the data area. Every failure returns 20, except a missing icon and a handler without indexed directories, which it only reports.
+Formats a partition as a PFS3 volume and erases everything on it. It lists the parameters and asks to press Enter first, and Ctrl-C stops it. Input that ends before an Enter stops it too, so a script feeds it a file holding an empty line, as in `pfsformat <enter.txt DRIVE=DH1: NAME=Work QUICK`. After the format it prints the size of the reserved area and of the data area. Every failure returns 20, except a missing icon and a handler without indexed directories, which it only reports.
 
 | option | default | what it does |
 |---|---|---|

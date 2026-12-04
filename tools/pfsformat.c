@@ -200,7 +200,12 @@ int main(void)
 		PutStr("Press enter to continue, or CTRL-C to break\n");
 		while ((c = FGetC(Input())) != '\n' && c != -1)
 			;
-		if (c == -1 || Break())
+		if (c == -1)
+		{
+			PutStr("No Enter on the input, nothing formatted\n");
+			break;
+		}
+		if (Break())
 			break;
 
 		/* a handler with ACTION_PFS_FORMAT refuses a format without a name
