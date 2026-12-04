@@ -101,15 +101,21 @@
 BOOL InitLRU (globaldata *g, UWORD reserved_blksize)
 {
   int i;
+  UBYTE resshift;
 
 	ENTER("InitLRU");
 
-	if (g->glob_lrudata.LRUarray && g->glob_lrudata.reserved_blksize == reserved_blksize)
+	/* the hash key counts reserved blocks: a new key needs a new cache */
+	for (resshift = 0; (1UL << (resshift + BLOCKSHIFT)) < reserved_blksize; resshift++)
+		;
+	if (g->glob_lrudata.LRUarray && g->glob_lrudata.reserved_blksize == reserved_blksize &&
+		g->glob_lrudata.resshift == resshift)
 		return TRUE;
 
 	DeallocLRU(g);
 
 	g->glob_lrudata.reserved_blksize = reserved_blksize;
+	g->glob_lrudata.resshift = resshift;
 
 	i = g->dosenvec->de_NumBuffers;
 
@@ -542,7 +548,7 @@ struct cachedblock *CheckCache (struct MinList *list, UWORD mask, ULONG blocknr,
 {
   struct cachedblock *block;
 
-	for (block = HeadOf(&list[(blocknr/2)&mask]); block->next; block=block->next)
+	for (block = HeadOf(&list[HASHKEY(blocknr)&mask]); block->next; block=block->next)
 	{
 		if (block->blocknr == blocknr)
 		{

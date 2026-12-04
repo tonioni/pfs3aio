@@ -467,6 +467,7 @@ struct lru_data_s
 	ULONG poolsize;
 	struct lru_cachedblock **LRUarray;
 	UWORD reserved_blksize;
+	UBYTE resshift;             /* log2 of a reserved block in device blocks */
 };
 
 
@@ -801,11 +802,13 @@ struct idlehandle
 #define ReHash(blk, list, mask)                         \
 {                                                       \
 	MinRemove(blk);                                     \
-	MinAddHead(&list[(blk->blocknr/2)&mask], blk);      \
+	MinAddHead(&list[HASHKEY(blk->blocknr)&mask], blk); \
 }
 
 #define Hash(blk, list, mask)                           \
-	MinAddHead(&list[(blk->blocknr/2)&mask], blk)
+	MinAddHead(&list[HASHKEY(blk->blocknr)&mask], blk)
+/* the number of a reserved block counted in reserved blocks, as hash key */
+#define HASHKEY(blocknr) ((blocknr) >> g->glob_lrudata.resshift)
 
 
 /*****************************************************************************/
