@@ -90,6 +90,7 @@ its mock needs other fields or a different layout. Covered:
 | `fsresource_live.c` | `AddToFSResource` ignores a zero DosType or a NULL seglist; a valid pair is registered, a duplicate DosType keeps the old entry, and failed allocations leave nothing half-built |
 | `datacache_live.c` | `InitDataCache` frees both blocks and resets the size after a failed allocation; `FreeDataCache` resets the size, so a later loop over the slots cannot touch freed memory |
 | `pfsdoctor_chainloop_live.c` | pfsdoctor: `ChainLoopEnd` finds the anode where a looping directory anode chain links back (0 for a chain that ends or cannot be read) with fewer than six reads per anode |
+| `pfsdoctor_indexing_live.c` | pfsdoctor: `CheckIndex` accepts a consistent index, with one index block or under a root block, and drops one with a leaf out of hash order, a name outside its item, items out of order, an index block below its root item, a block that is no leaf, a leaf named twice, a tagged first block, or a block of another tag without an index (a leaf an unfinished reindex left is allowed); index blocks older than `index_epoch`, or any without a rootblock extension, are not valid, what the handler leaves and takes as valid is accepted, and `NameHash` gives the handler's values; the summary counts directories of more blocks, those with an index, with an index error and those longer than the handler indexes, and prints its lines and the `VERBOSE` line of each |
 
 Not covered by a live test: code that cannot run without AmigaOS or the m68k
 assembler: the startup path (`startup.s`, `FailStartup`), `Quit`, the stack
@@ -288,15 +289,16 @@ uv run tests/hardlink.py --pds
 ```sh
 make all-variants pfsdoctor tools
 podman run --rm -v "$PWD:/src" -w /src docker.io/pulchart/amiga-fsuae-aros:latest \
-    python3 tests/pfsdoctor_damage.py --handler pfs3aio --doctor pfsdoctor/pfsdoctor [--scenario NAME]
+    python3 tests/pfsdoctor_damage.py --handler pfs3aio --doctor pfsdoctor/pfsdoctor \
+    --setindexing tools/setindexing [--scenario NAME]
 podman run --rm -v "$PWD:/src" -w /src docker.io/pulchart/amiga-fsuae-aros:latest \
     python3 tests/pfsdoctor_damage.py --handler pfs3aio-largefile --doctor pfsdoctor/pfsdoctor \
-    --largefile tools/setlargefile
+    --largefile tools/setlargefile --setindexing tools/setindexing
 ```
 
 ### Environment
 
-An amiga-fsuae OS image boots in FS-UAE the system in `AMIGA_SYSTEM` with the ROM in `AMIGA_KICKSTART` and `AMIGA_KICKSTART_EXT`. The handler is in the RDB of the test disk. With `--largefile` the partition has 4096 byte blocks, so the volume is PFS\2 in supermode, and `setlargefile` turns on its large file mode.
+An amiga-fsuae OS image boots in FS-UAE the system in `AMIGA_SYSTEM` with the ROM in `AMIGA_KICKSTART` and `AMIGA_KICKSTART_EXT`. The handler is in the RDB of the test disk. With `--largefile` the partition has 4096 byte blocks, so the volume is PFS\2 in supermode, and `setlargefile` turns on its large file mode. With `--setindexing` the index scenarios switch indexing on in their copy of the volume before the damage, and without it they are left out.
 
 The AROS runs depend on the ata.device fix in [AROS#2350](https://github.com/aros-development-team/AROS/pull/2350), which `amiga-fsuae-aros` carries.
 
@@ -331,6 +333,7 @@ A scenario passes when:
 | `deldir-size` | deldir size in the rootblock extension too large, roving pointer behind the real deldir blocks | deldir size as on the undamaged volume |
 | `deldir-roving` | roving pointer behind the deldir blocks, size intact | |
 | `dir-loop` | last anode of a directory linked back to its first | |
+| `index-leaf` | indexing switched on, then the tag of a leaf of the index of a directory cleared, so the index no longer agrees with its blocks; with `--setindexing` only | `REPAIR` drops the index, no file is lost |
 | `dirblock-id`, `dirblock-head` | id of the second or the first dirblock of a directory cleared | only the files of that block are gone |
 | `filesize-high`, `deldir-filesize-high` | bits 32 to 47 of a file size, in its directory entry or its deldir entry, no longer match its blocks; large file only | only that file is gone |
 

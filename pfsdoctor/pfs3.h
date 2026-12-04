@@ -46,7 +46,7 @@ typedef union reservedblock reservedblock_t;
 #define SIZEOF_RESBLOCK (rbl->reserved_blksize)
 
 /* disk options */
-#define MODE_MASK        (8192-1)
+#define MODE_MASK        (16384-1)
 
 #if defined(__GNUC__) || defined(__VBCC__)
 #pragma pack()

@@ -1,6 +1,6 @@
 # pfsdoctor
 
-pfsdoctor checks and repairs PFS3 volumes (`PFS\1`, `PFS\2`). It works on the partition of a device, not on a mounted volume. The device is inhibited while pfsdoctor runs and comes back when it ends.
+pfsdoctor checks and repairs PFS3 volumes (`PFS\1`, `PFS\2`, `PFS\3`). It works on the partition of a device, not on a mounted volume. The device is inhibited while pfsdoctor runs and comes back when it ends.
 
 ## Usage
 
