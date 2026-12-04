@@ -111,6 +111,7 @@ static SIPTR dd_Sleep(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_UpdateAnode(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_SetFileSize(struct DosPacket *pkt, globaldata *g);
 static SIPTR dd_SetLargeFile(struct DosPacket *pkt, globaldata *g);
+static SIPTR dd_SetIndexing(struct DosPacket *pkt, globaldata *g);
 #if ROLLOVER
 static SIPTR dd_MakeRollover(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_SetRollover(struct DosPacket *pkt, globaldata *g);
@@ -2496,7 +2497,7 @@ static SIPTR dd_SetLargeFile(struct DosPacket *pkt, globaldata *g)
 	{
 		if (pkt->dp_Arg2)
 		{
-			if (g->currentvolume->rootblk->disktype != ID_PFS2_DISK) {
+			if (g->currentvolume->rootblk->disktype == ID_PFS_DISK) {
 				pkt->dp_Res2 = ERROR_BAD_NUMBER;
 				return DOSFALSE;
 			}
@@ -2513,6 +2514,151 @@ static SIPTR dd_SetLargeFile(struct DosPacket *pkt, globaldata *g)
 }
 
 #endif
+
+/* The directory of lock (0: root) in *anodenr: 1, 0 for one that has no
+ * index (the deldir, a file, a link), -1 with *error set
+ */
+static LONG IndexDir(BPTR lock, ULONG *anodenr, SIPTR *error, globaldata *g)
+{
+	listentry_t *le = ListEntryFromLock(lock);
+
+	*anodenr = ANODE_ROOTDIR;
+	if (!le)
+		return 1;
+	UpdateLE(le, g);
+	if (le->dirblocknr)
+	{
+		*error = PFS_ERROR_INCONSISTENT;
+		return -1;
+	}
+	if (IsVolume(le->info))
+		return 1;
+	if (
+#if DELDIR
+		IsDelDir(le->info) ||
+#endif
+		!IsRealDir(le->info))
+		return 0;
+	*anodenr = le->info.file.direntry->anode;
+	return 1;
+}
+
+/* indexed directories on a PFS\1 or PFS\2 volume. failure codes:
+ * ERROR_BAD_NUMBER = bad ARG2, or not PFS\1, PFS\2 or PFS\3
+ * ERROR_SEEK_ERROR = the update before switching on failed, or a read
+ *   error while an index is dropped or made
+ * ERROR_OBJECT_IN_USE = reindex: a listing of the directory is open
+ * ERROR_DISK_FULL = reindex: no free reserved block or anode
+ * ERROR_OBJECT_TOO_LARGE = reindex: the directory is too large for an
+ *   index and stays without one
+ */
+static SIPTR dd_SetIndexing(struct DosPacket *pkt, globaldata *g)
+{
+	// ACTION_SET_INDEXING 2224
+	// ARG1 = ID_PFS2_DISK
+	// ARG2 = 0 query, 1 on, 2 drop the index of directory ARG3, 3 off,
+	//        4 one step of reindexing directory ARG3
+	// ARG3 = lock of the directory (0: root)
+	// RES1 = success
+	// RES2 = failure code / 1 on, 0 off; for 4: 1 more steps, 0 done
+	struct volumedata *volume = g->currentvolume;
+	struct rootblock *rbl;
+
+	if (!dd_CheckCustomPacket(pkt->dp_Arg1))
+		return DOSFALSE;
+
+	if (pkt->dp_Arg2 < 0 || pkt->dp_Arg2 > 4)
+	{
+		pkt->dp_Res2 = ERROR_BAD_NUMBER;
+		return DOSFALSE;
+	}
+
+	if (!CheckVolume(volume, pkt->dp_Arg2 != 0, &pkt->dp_Res2, g))
+		return DOSFALSE;
+
+	if (!volume || !volume->rootblk || !volume->rblkextension)
+	{
+		pkt->dp_Res2 = ERROR_NO_DISK;
+		return DOSFALSE;
+	}
+
+	rbl = volume->rootblk;
+	if (pkt->dp_Arg2 == 1 && !g->indexing)
+	{
+		/* the volume type keeps handlers without the index off it */
+		if (rbl->disktype != ID_PFS_DISK && rbl->disktype != ID_PFS2_DISK)
+		{
+			pkt->dp_Res2 = ERROR_BAD_NUMBER;
+			return DOSFALSE;
+		}
+		/* blocks changed so far get an older datestamp than the epoch */
+		if (g->dirty && !UpdateDisk(g))
+		{
+			pkt->dp_Res2 = ERROR_SEEK_ERROR;
+			return DOSFALSE;
+		}
+		rbl->disktype = ID_PFS3_DISK;
+		rbl->options |= MODE_INDEXING;
+		/* an index left from an earlier time on is not valid */
+		volume->rblkextension->blk.index_epoch = rbl->datestamp;
+		if (volume->devlist)
+			volume->devlist->dl_DiskType = ID_PFS3_DISK;
+		g->indexing = TRUE;
+		g->dirty = TRUE;
+	}
+	else if (pkt->dp_Arg2 == 2 && g->indexing)
+	{
+		ULONG anodenr;
+		LONG r = IndexDir(pkt->dp_Arg3, &anodenr, &pkt->dp_Res2, g);
+
+		if (r < 0)
+			return DOSFALSE;
+		if (r && !IxDropDir(anodenr, g))
+		{
+			pkt->dp_Res2 = ERROR_SEEK_ERROR;
+			return DOSFALSE;
+		}
+		if (r)
+			IxForget(anodenr, FALSE, g);
+	}
+	else if (pkt->dp_Arg2 == 4)
+	{
+		ULONG anodenr;
+		LONG r = 0;
+
+		if (g->indexing && (r = IndexDir(pkt->dp_Arg3, &anodenr, &pkt->dp_Res2, g)) > 0)
+		{
+			/* the user reindexes it, also one given up when idle */
+			IxForget(anodenr, FALSE, g);
+			r = IxReindex(anodenr, &pkt->dp_Res2, g);
+		}
+		if (r < 0)
+			return DOSFALSE;
+		pkt->dp_Res2 = r;
+		return DOSTRUE;
+	}
+	else if (pkt->dp_Arg2 == 3 && g->indexing)
+	{
+		/* a reindex that did not finish leaves the directory unindexed */
+		if (volume->reindexdir && !IxDropDir(volume->reindexdir, g))
+		{
+			pkt->dp_Res2 = ERROR_SEEK_ERROR;
+			return DOSFALSE;
+		}
+		/* as Format chooses the type; an index left in a directory is
+		 * not valid after the next switch on */
+		rbl->disktype = (rbl->options & MODE_LARGEFILE) || rbl->reserved_blksize > 1024 ||
+			g->blocklogshift ? ID_PFS2_DISK : ID_PFS_DISK;
+		rbl->options &= ~MODE_INDEXING;
+		if (volume->devlist)
+			volume->devlist->dl_DiskType = rbl->disktype;
+		IxForget(0, TRUE, g);
+		g->indexing = FALSE;
+		g->dirty = TRUE;
+	}
+	pkt->dp_Res2 = g->indexing;
+	return DOSTRUE;
+}
 
 #if defined(__MORPHOS__)
 static LONG dd_MorphOSQueryAttr(struct DosPacket *pkt, globaldata *g)

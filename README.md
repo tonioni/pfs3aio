@@ -36,8 +36,9 @@ AmigaGuide documentation, the Aminet readme, license, revision history and
 - `pfs3aio-largefile`: large-file build (`LARGE_FILE_SIZE=1`).
 - `pfs3aio-largefile-custom`: large-file build with the same custom wrapper.
 - `pfsdoctor`: checks and repairs PFS3 volumes (`pfsdoctor/`).
-- `setdeldir`, `setfnsize`, `setlargefile`: set the deldir size, the maximum
-  file name length and large-file support of a mounted volume (`tools/`).
+- `setdeldir`, `setfnsize`, `setlargefile`, `setindexing`: set the deldir size,
+  the maximum file name length, large-file support and indexed directories of
+  a mounted volume (`tools/`).
 - `pfsformat`: formats a partition with a reserved area of a chosen size
   (`tools/`).
 
@@ -79,8 +80,8 @@ the uploader details and add release-specific changes before a release.
 ## Documentation
 
 `docs/pfsdoctor.md` and `docs/setdeldir.md`, `docs/setfnsize.md`,
-`docs/setlargefile.md` and `docs/pfsformat.md` describe pfsdoctor and the
-tools.
+`docs/setlargefile.md`, `docs/setindexing.md` and `docs/pfsformat.md` describe
+pfsdoctor and the tools.
 `make guides` turns them into the `.guide` files next to them with
 `md2guide` of the amiga-toolchain image
 (`ghcr.io/pulchart/amiga-toolchain`), run with podman when `md2guide` is

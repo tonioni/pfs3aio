@@ -42,6 +42,11 @@ lockentry_t * NewDir(union objectinfo * , STRPTR , SIPTR * , globaldata * );
 struct cdirblock * MakeDirBlock(ULONG , ULONG , ULONG , ULONG , globaldata * );
 
 BOOL DeleteObject(union objectinfo * , SIPTR * , globaldata * );
+BOOL IxDropDir(ULONG diranodenr, globaldata *g);
+LONG IxReindex(ULONG diranodenr, SIPTR *error, globaldata *g);
+void IxNote(ULONG diranodenr, globaldata *g);
+void IxForget(ULONG diranodenr, BOOL all, globaldata *g);
+BOOL IxIdle(globaldata *g);
 BOOL KillEmpty (union objectinfo *parent, globaldata *g);
 LONG forced_RemoveDirEntry (union objectinfo *info, SIPTR *error, globaldata *g);
 

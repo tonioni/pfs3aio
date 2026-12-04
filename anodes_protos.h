@@ -8,6 +8,7 @@ BOOL NextBlockAC (struct anodechainnode **acnode, ULONG *anodeoffset, globaldata
 BOOL CorrectAnodeAC (struct anodechainnode **acnode, ULONG *anodeoffset, globaldata *g);
 
 struct cindexblock *GetSuperBlock (UWORD nr, globaldata *g);
+BOOL AnodeMissing(ULONG anodenr, globaldata *g);
 BOOL GetAnode(struct canode * , ULONG , globaldata * );
 BOOL GetNextAnode(struct canode *anode, ULONG anodenr, struct anodewalk *walk, globaldata *g);
 BOOL NextBlock(struct canode * , ULONG * , struct anodewalk * , globaldata * );

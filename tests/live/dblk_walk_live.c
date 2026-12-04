@@ -1,4 +1,4 @@
-/* LIVE @src update.c @func GetAnodeOfDBlk @func UpdateDBLK @func DropReservedBlock @func FreeEmptyDBlk @func RemoveEmptyDBlocks
+/* LIVE @src update.c @func GetAnodeOfDBlk @func UpdateDBLK @func DropReservedBlock @func FreeDBlkOfAnode @func FreeDirBlock @func FreeEmptyDBlk @func RemoveEmptyDBlocks
  *
  * GetAnodeOfDBlk(anodenr, blocknr, anode*, prev*, g) walks the anode chain of
  * a dir block to the anode of block `blocknr`, with a walk record so that a
@@ -84,7 +84,11 @@ typedef struct globaldata
 	ULONG locknr;
 	BOOL updateok;
 	struct volumedata *currentvolume;
+	UBYTE indexing;
 } globaldata;
+
+#define IX_ISMETA(b) ((void)(b), 0)
+#define IXT_LEAF 0xfffd
 
 /* macros as in struct.h / blocks.h / update.c */
 #define LOCK(blk) ((blk)->used = g->locknr)
@@ -172,6 +176,8 @@ static void mock_remove(struct MN *n) { n->prev->next = n->next; n->next->prev =
 #include "gen/GetAnodeOfDBlk.c"                  /* the REAL functions from ../../update.c */
 #include "gen/UpdateDBLK.c"
 #include "gen/DropReservedBlock.c"
+#include "gen/FreeDBlkOfAnode.c"
+#include "gen/FreeDirBlock.c"
 #include "gen/FreeEmptyDBlk.c"
 #include "gen/RemoveEmptyDBlocks.c"
 #undef updateok				/* only the lifted code needs the macro */

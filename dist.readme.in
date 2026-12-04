@@ -17,6 +17,7 @@ Tools:
 setdeldir DEVICE/A,DELDIRSIZE/N: number of deldir blocks
 setfnsize VOLUME/A,FILENAMESIZE/N: maximum file name length
 setlargefile VOLUME/A,ENABLE/S: large-file support (large-file handler)
+setindexing VOLUME/A,ON/S,OFF/S,REINDEX/S: indexed directories
 pfsformat DEVICE/K/A,NAME/K/A,...,RESERVED/K: format, with a reserved area of a chosen size
 
 This product includes software developed by Michiel Pelt.

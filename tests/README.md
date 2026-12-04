@@ -39,7 +39,7 @@ its mock needs other fields or a different layout. Covered:
 | `freeanode_live.c`      | FreeAnode marks the correct anodeblock (non-split and split mode, reserved anodes), reports a failed SaveAnode as FALSE without marking, ignores out-of-range seqnrs |
 | `update_cleanup_live.c` | The root write carries the queued reserved frees; a failed one takes them back and keeps the queue |
 | `pending_retry_live.c` | A block whose relocation fails marks its volume; `RetryPendingBlocks` relocates it and clears the mark, keeps the mark when the retry fails, and reads no cache list while nothing is marked |
-| `writeback_live.c` | Relative writeback deadline survives one-second reads and continuous packet traffic; idle flushing, retries and inhibit remain safe |
+| `writeback_live.c` | Relative writeback deadline survives one-second reads and continuous packet traffic; idle flushing, retries and inhibit remain safe; idle reindex steps wait for the activity timeout and are committed before motor off |
 | `directory_bounds_live.c` | Reject oversized directory entries and out-of-entry names/comments before caching; safely rewrite valid entries with maximum-length strings |
 | `dd_close_live.c` | `dd_Close` always removes the fileentry (failed volume check, flushed dirblock, ghost volume), so a ghost volume can die |
 | `allocation_live.c` | `InitAllocation`: corrupt free-space counters cannot make the allocator wrap, and the bitmap block count stays within what `GetBitmapBlock` can address |
@@ -63,19 +63,25 @@ its mock needs other fields or a different layout. Covered:
 | `dir_getparent_live.c` | `GetParent` finds the entry of a directory in its parent and never takes the end mark of a dirblock, which can still hold the anode of an entry that moved to another block, for that entry |
 | `dir_setparent_live.c` | `SetDirParent` updates every dirblock of a multi-block, multi-anode directory and fails on an unreadable anode or block; `RenameAndMove` refuses a move into the directory's own subtree or a broken parent chain, and fails with `metadata_error` if the new parent cannot be written |
 | `dir_misc_live.c` | `KillEmpty` deletes real directories only (not a link to one); `DeleteDir` deletes a chain of any length and ends on a looping one; `NewDir` reports `ERROR_OBJECT_IN_USE` and releases the anode and entry when it cannot be listed |
-| `dirblk_free_live.c` | `RenameAcrossDirs` frees a directory block it leaves empty once no lock or ExNext position points into it (an ExNext position is moved on first), else marks it dirty; `RemoveDirEntry` still marks it dirty |
+| `dirblk_free_live.c` | `RenameAcrossDirs` frees a directory block it leaves empty once no lock or ExNext position points into it (an ExNext position is moved on first), else marks it dirty; `RemoveDirEntry` still marks it dirty; a leaf that keeps entries is offered to `IxMergeLeaf`, with the new entry of a rename tracked |
 | `setdeldir_live.c` | `SetDeldir` changes the deldir size of a clean volume as of a dirty one, refuses it when the commit before fails, on a size outside 0 to 32 and while the deldir or a deleted file is locked, frees the deleted files of dropped blocks and keeps the blocks it could add on a full disk |
 | `setfnsize_live.c` | `dd_SetFileSize` (setfnsize) answers the current size for 0, sets 30 to 107 when not below the current size with `MODE_LONGFN` and a dirty volume, refuses a smaller size with `ERROR_BAD_NUMBER`, 108 and more with `ERROR_OBJECT_TOO_LARGE`, a volume without a rootblock extension with `ERROR_NO_DISK` and another disk id |
 | `setlargefile_live.c` | `dd_SetLargeFile` (setlargefile) answers the state for 0, switches `MODE_LARGEFILE` on for a `PFS\2` volume and keeps it on, refuses a `PFS\1` volume and any value but 0 and 1 with `ERROR_BAD_NUMBER`, a volume without a rootblock extension with `ERROR_NO_DISK` and another disk id |
 | `dir_chainwalk_live.c` | `IsDelfileValid` and the search for the previous block in `MoveToPrevious` end on a looping anode chain with an error; valid chains are walked |
 | `dir_examine_live.c` | `GetFirstEntry`/`GetNextEntry` end an ExNext/ExAll walk on a looping anode chain with `PFS_ERROR_INCONSISTENT`, also a loop of empty blocks inside one call; an anode number linked in again ahead of the position on a chain that ends is not a loop |
 | `dir_isempty_live.c` | `DirIsEmpty` follows a chain of empty directory blocks of any length and ends on a looping one with `PFS_ERROR_INCONSISTENT` |
-| `dir_entries_live.c` | `ExamineAll`/`FillInData` return `PFS_ERROR_INCONSISTENT` for an entry whose name and comment do not fit it instead of retrying it forever (a plain "does not fit the buffer" stays 0); `SearchInDir` and `SearchInDeldir` handle maximum-length names without overflowing their buffer |
+| `dir_entries_live.c` | `ExamineAll`/`FillInData` return `PFS_ERROR_INCONSISTENT` for an entry whose name and comment do not fit it instead of retrying it forever (a plain "does not fit the buffer" stays 0); `SearchInDir` and `SearchInDeldir` handle maximum-length names without overflowing their buffer; with indexing on, `SearchInDir` notes a directory of more blocks without a usable index for the idle reindex |
 | `dd_openfromlock_live.c` | `dd_OpenFromLock` adds the new fileentry before removing the lock (a failed open leaves the lock usable), hiding the lock from its own conflict check meanwhile |
 | `dd_makelink_live.c` | `dd_MakeLink` refuses a hard link to a volume lock, soft link, link to a dir or deldir file with `ERROR_OBJECT_WRONG_TYPE` before `CreateLink` is called; files, real dirs and file links still get through |
 | `dd_signalidle_live.c` | `dd_SignalIdle` reports a failed allocation as `ERROR_NO_FREE_STORE` and queues nothing; valid handles are queued and unlinked from the head, middle and tail |
 | `packet_dispatch_live.c` | `PacketMutatesFilesystem` reads the `rolloverinfo` of `ACTION_SET_ROLLOVER` from the right argument; `NormalCommands` does not overwrite the reply of FINDUPDATE/FINDOUTPUT/CREATE_DIR with a metadata-error rejection (which would leak the entry they returned) but still rejects every other mutation; `InhibitedCommands` formats on `ACTION_PFS_FORMAT` only while inhibited |
-| `volume_probe_live.c` | `ProbeRootBlock` refuses a rootblock without `MODE_HARDDISK` or with `rblkcluster` outside 1..521, retries with 512-byte blocks once, resets the block size first and never touches the data cache |
+| `indexing_hash_live.c` | `NameHash` gives fixed values for ASCII and Latin-1 names; `tests/indexing.py` checks the hash of `tests/pfs3img.py` and `pfsdoctor_indexing_live.c` the doctor's against the same values |
+| `indexing_split_live.c` | `IxSplitLeaf` moves the upper half of a full leaf by hash to a new leaf behind it, with the item of its lowest hash, and locks, listings and the entry a rename tracks follow the moved entries; a key above every hash of the leaf gets a new empty leaf; a leaf of one hash is not split; without a block nothing changes. `IxMergeLeaf` moves a leaf under a third full to the start of the next one, which takes its range, frees it and moves the references, and leaves a fuller leaf, a next leaf elsewhere in the chain or one without a third free alone. `IxSplitIndex` makes the root block first, and without a block for the new index block the root names the old one alone and the next split goes on |
+| `indexing_reindex_live.c` | `IxReindex` walks on from the anode in front of the block the last step moved and does not read the leaves in front again; only a walk from the first block that finds nothing ends the reindex, so a block in front that holds entries again is moved first; a resume anode that was freed, belongs to another directory or names a data block is not used; a new reindex starts at the first block |
+| `indexing_idle_live.c` | `IxIdle` reindexes the noted directories while idle, an unfinished reindex first; a listing defers it, an update gives back the reserved blocks a dirty volume lacks; a deleted directory is forgotten without reading outside the reserved area; a directory too large for the index or whose reindex fails is given up, its shadow index dropped once the spare reserved blocks take it; nothing happens without indexing, without a rootblock extension, with a metadata error, soft protected, inhibited, in sleep mode or write protected |
+| `idle_steps_live.c` | `IxIdleSteps` makes up to 16 reindex steps per timer tick and none while a packet, a disk change or a reset waits |
+| `setindexing_live.c` | `dd_SetIndexing` (setindexing) answers the state, switches on after a commit with `index_epoch` at the rootblock datestamp, drops and steps one directory, takes a directory the user reindexes away from the idle reindex, switches back to `PFS\1` or `PFS\2` as Format chooses, and refuses a bad value, an unknown id and a volume without a rootblock extension |
+| `volume_probe_live.c` | `ProbeRootBlock` refuses a rootblock without `MODE_HARDDISK` or with `rblkcluster` outside 1..521, retries with 512-byte blocks once, resets the block size first and never touches the data cache; refuses `MODE_INDEXING` outside PFS\3 and PFS\3 without it |
 | `getcurrentroot_live.c` | `GetCurrentRoot` restores block size, softprotect, protectkey and the error handler after a probe and reports the block size it found; `CheckCurrentVolumeBack` accepts any readable disk when there is no current volume |
 | `newvolume_live.c` | `SwitchBlockSize` rolls geometry and data cache back when it cannot allocate; `NewVolume` invalidates only clean data-cache slots (dirty ones still belong to the old volume), switches block size only when it differs, and inserts nothing if that fails |
 | `drivegeom_live.c` | `GetDriveGeometry` saturates the total sector count instead of wrapping (which would defeat the maximum-size check of `FDSFormat`) and tolerates a zero cylinder size |
@@ -336,6 +342,32 @@ A damaged rootblock extension makes the handler show requesters at mount. The ru
 - `--jobs` sets how many scenarios run side by side, default the physical cores, since an emulator keeps more than one hardware thread busy. Each has its own copy of the system directory and its own X display.
 - `--reuse` keeps the volume of an earlier run made with the same handler.
 - The `damage` job of `.github/workflows/ci-build.yml` runs both variants with the handlers, pfsdoctor and tools it built.
+
+## indexed directories
+
+```sh
+make all-variants
+uv run tests/indexing.py [--driver pfs3aio-largefile] [--other pfs3aio] [--blocksize 512|4096] [--files 600] [--big N]
+```
+
+The image is formatted as PFS\1 (PFS\2 with `--blocksize 4096`) and `ACTION_SET_INDEXING` switches it to PFS\3. After each step every name is found as written, in upper and in lower case, names that are not there are not found, and the listing holds exactly the expected names. `tests/pfs3img.py` checks the image. Once a directory has an index, every block of it except the first, the index and the root blocks is a leaf of the index, whose names are sorted by hash within the range of its item.
+
+- Files with mixed case and international names are created, deleted, renamed (also to another case only), given comments and moved to another directory.
+- Files are deleted while a listing of their directory is half way through, and created while another one is, so that leaves split behind it; every old file is listed once.
+- A directory gets its index once its first block is full and has none again once it is emptied.
+- A directory with `--big` files (8000, or 60000 with 4096 byte blocks, whose index blocks take 509 items instead of 125) outgrows one index block, so the index is split under a root block. A third of the files is deleted and as many are created again, then four fifths of them are deleted, which merges leaves under a third full into the next ones and has to leave less than half of the blocks, and the emptied directory frees its index and root blocks.
+- Damaged copies of the image:
+  - When the first block has no index pointer and the index and root blocks are still in the chain, the next add frees them.
+  - When in addition a directory block with entries has the tag of an index block, the next add keeps its entries.
+  - When the first block names itself as its index, lookups scan the chain, and the next add drops the index and frees its index and root blocks.
+- Copies of the image taken without a flush and the image itself mount again in new processes and find every name they list.
+- The PFS\3 volume has no large files until `ACTION_SET_LARGEFILE` switches them on, and it then mounts again with both options. `--other`, a build without large files, does not mount it then and leaves it unchanged.
+- A PFS\1 (PFS\2) image formatted by `--other` is used without tags or an index, then `ACTION_SET_INDEXING` switches it to PFS\3. One first block has an index pointer that names its own second block. Old and new names are found before and after a new mount, the new directory gets an index, and `--other` adds and renames files in it.
+- The old directory of that image, which got no index at the switch on, is reindexed with `ACTION_SET_INDEXING` 4 step by step. A listing past its first block holds the reindex off, also after lookups in another directory that can flush its block from the cache, a lock on a moved file still names it, files are created and deleted between the steps, and in the end the directory has an index and every name is found. A copy taken half way has no index pointer, finds every name and is reindexed anew.
+- Switched off after the index of one new directory was dropped, the image is PFS\1 (PFS\2) again, and the other new directory keeps its index blocks. `--other` renames a quarter of its files in place, and once hashing is on again every name is found, as the old index is not used.
+- The same works with no update in between. A new directory gets an index, hashing goes off, every file of it is renamed in place, hashing goes on, and every name is found.
+
+`.github/workflows/blackbox-test.yml` runs both as jobs of their own.
 
 ## everything
 

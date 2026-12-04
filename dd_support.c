@@ -571,7 +571,7 @@ static BOOL Awake (SIPTR *error, globaldata *g)
 			newroot->lastreserved != rootblock->lastreserved ||
 			((newroot->options ^ rootblock->options) &
 			 (MODE_HARDDISK | MODE_SPLITTED_ANODES | MODE_SUPERINDEX |
-			  MODE_DIR_EXTENSION | MODE_LARGEFILE)) ||
+			  MODE_DIR_EXTENSION | MODE_LARGEFILE | MODE_INDEXING)) ||
 			!!(newroot->extension && (newroot->options & MODE_EXTENSION)) !=
 			!!volume->rblkextension)
 			goto read_failed;

@@ -14,3 +14,4 @@ boot
 /tools/setlargefile
 /docs/*.guide
 /tools/pfsformat
+/tools/setindexing

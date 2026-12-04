@@ -6,6 +6,8 @@
 Finds the first partition of the RDB, reads the rootblock, the reserved
 bitmap and the anodes, and lists the dirblock chain of PATH (default the root
 directory): for each block its anode, its location and its number of entries.
+On a PFS\\3 volume (MODE_INDEXING) it also checks the indexed directories:
+check_index(PATH) lists every block whose place in the index is wrong.
 """
 
 import struct
@@ -15,7 +17,12 @@ ROOTBLOCK = 2
 ANODE_ROOTDIR = 5
 MODE_SPLITTED_ANODES = 2
 MODE_SUPERINDEX = 128
+MODE_INDEXING = 8192
 ID_DB = 0x4442
+IXT_INDEX = 0xffff
+IXT_ROOT = 0xfffe
+IXT_LEAF = 0xfffd
+IX_PLAIN = 0  # blocks with tag 0 behind the first block before the index is made
 
 
 def u32(b, o):
@@ -24,6 +31,20 @@ def u32(b, o):
 
 def u16(b, o):
     return struct.unpack_from(">H", b, o)[0]
+
+
+def name_hash(name):
+    """NameHash of directory.c: bytes uppercased as intltoupper does, h = h * 33 + c, 32 bits."""
+    h = 0
+    for c in name.encode("latin-1"):
+        if 0x61 <= c <= 0x7a or 0xe0 <= c <= 0xf6 or 0xf8 <= c <= 0xfe:
+            c -= 0x20
+        h = (h * 33 + c) & 0xffffffff
+    return h
+
+
+def ixt_meta(tag):
+    return tag >= IXT_ROOT
 
 
 class Image:
@@ -38,6 +59,7 @@ class Image:
         self.firstreserved = u32(rb, 56)
         self.reserved_free = u32(rb, 60)
         self.resblksize = u16(rb, 64)
+        self.disktype = u32(rb, 0)
         self.blocksfree = u32(rb, 68)
         self.alwaysfree = u32(rb, 72)
         self.disksize = u32(rb, 84)
@@ -46,6 +68,8 @@ class Image:
         self.super = bool(self.options & MODE_SUPERINDEX)
         self.split = bool(self.options & MODE_SPLITTED_ANODES)
         self.rescluster = self.resblksize // self.secsize
+        # index_epoch: index and root blocks written before it are not valid
+        self.epoch = u32(self.reserved(self.extension), 340) if self.extension else 0
         self.anodesperblock = (self.resblksize - 16) // 12
         self.indexperblock = (self.resblksize - 12) // 4
         if self.super:
@@ -146,6 +170,99 @@ class Image:
             nr = nxt
         return out
 
+    def is_index(self, blocknr):
+        """Block blocknr is an index or root block of an indexed directory (PFS\\3)."""
+        blk = self.reserved(blocknr)
+        return bool(self.options & MODE_INDEXING) and ixt_meta(u16(blk, 2)) and not u16(blk, 20)
+
+    def node(self, an):
+        """(tag, [(key, anode)]) of the index or root block at anode an."""
+        blk = self.reserved(self.anode(an)[1])
+        return u16(blk, 2), [(u32(blk, 24 + 8 * i), u32(blk, 28 + 8 * i)) for i in range(u16(blk, 22))]
+
+    def dirindex(self, path):
+        """Shape of the index of a directory: (root items or None, index blocks), None without one."""
+        first = self.reserved(self.chain(self.lookup(path))[0][1])
+        ptr = u32(first, 8)
+        if not ptr:
+            return None
+        tag, items = self.node(ptr)
+        if tag != IXT_ROOT:
+            return (None, 1)
+        return (len(items), len({an for _, an in items}))
+
+    def check_index(self, path):
+        """Problems of the indexed directory path (MODE_INDEXING): [] if none."""
+        head = self.lookup(path)
+        ch = self.chain(head)
+        bad = []
+        first = self.reserved(ch[0][1])
+        if u16(first, 2):
+            bad.append("first block has tag %04x" % u16(first, 2))
+        ptr = u32(first, 8)
+        tags = {an: u16(self.reserved(bn), 2) for an, bn, _ in ch}
+        # an index or root block has no entries; another handler may have written any tag
+        meta = {an for an, _, ents in ch if ixt_meta(tags[an]) and not ents}
+        stale = {an for an, bn, _ in ch if an in meta and u32(self.reserved(bn), 4) < self.epoch}
+        if not ptr:
+            # a directory of one block has no index yet
+            if len(ch) > 1 + IX_PLAIN or any(tags[an] for an, _, _ in ch[1:]):
+                bad.append("no index, the chain is scanned")
+            return bad
+        if ptr in stale or ptr not in meta:
+            return bad + ["no index, the chain is scanned"]
+        tag, items = self.node(ptr)
+        if tag == IXT_ROOT:
+            parts = items
+        elif tag == IXT_INDEX:
+            parts = [(0, ptr)]
+        else:
+            return bad + ["no index, the chain is scanned"]
+        if stale & {an for _, an in parts}:
+            return bad + ["no index, the chain is scanned"]
+        if not parts:
+            return bad + ["root block without items"]
+        entries = {an: ents for an, _, ents in ch}
+        leaves = {}
+        for j, (rkey, ian) in enumerate(parts):
+            rnext = parts[j + 1][0] if j + 1 < len(parts) else None
+            # the key of a first item is not used
+            if j > 1 and rkey <= parts[j - 1][0]:
+                bad.append("root item %d key %08x not above the one before" % (j, rkey))
+            if ian not in meta or tags[ian] != IXT_INDEX:
+                bad.append("root item %d: anode %d is not an index block of the directory" % (j, ian))
+                continue
+            _, litems = self.node(ian)
+            if not litems and len(parts) > 1:
+                bad.append("index block %d without items" % ian)
+            for i, (key, lan) in enumerate(litems):
+                # an item takes from its key, the first one of an index block from its root item on
+                lo = (None if j == 0 else rkey) if i == 0 else key
+                hi = litems[i + 1][0] if i + 1 < len(litems) else rnext
+                if i > 1 and key <= litems[i - 1][0]:
+                    bad.append("index block %d item %d key %08x not above the one before" % (ian, i, key))
+                if j and (i == 0 and key < rkey or i == 1 and key <= rkey):
+                    bad.append("index block %d starts below its root item" % ian)
+                if lan in leaves:
+                    bad.append("leaf %d in the index twice" % lan)
+                leaves[lan] = (lo, hi)
+                if lan not in tags or tags[lan] != IXT_LEAF:
+                    bad.append("item %08x: anode %d is not a leaf of the directory" % (key, lan))
+                    continue
+                keys = [name_hash(name) for name, _, _ in entries[lan]]
+                if keys != sorted(keys):
+                    bad.append("leaf %d not sorted by hash" % lan)
+                for name, k in zip([n for n, _, _ in entries[lan]], keys):
+                    if (lo is not None and k < lo) or (hi is not None and k >= hi):
+                        bad.append("%r (%08x) in leaf %d outside %s..%s" % (name, k, lan, lo, hi))
+        for an, _, ents in ch[1:]:
+            # an empty block with tag 0 that the handler could not free yet
+            if an in meta or (not tags[an] and not ents):
+                continue
+            if an not in leaves:
+                bad.append("block %d tag %04x is no leaf of the index" % (an, tags[an]))
+        return bad
+
     def lookup(self, path):
         """Head anode of the directory path."""
         head = ANODE_ROOTDIR
@@ -194,6 +311,8 @@ def main():
     print(
         f"{len(ch)} blocks, {empty} empty; reserved free {img.reserved_free} (bitmap {img.bitmap_free()})"
     )
+    if img.options & MODE_INDEXING:
+        print(f"index: {img.check_index(path) or 'ok'}")
 
 
 if __name__ == "__main__":

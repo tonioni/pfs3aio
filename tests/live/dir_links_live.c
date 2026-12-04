@@ -74,7 +74,7 @@ struct canode { ULONG clustersize, blocknr, next, nr; };
 struct anodechain { int dummy; };
 struct extrafields { ULONG link; ULONG virtualsize; ULONG rollpointer; UWORD fsizex; };
 typedef struct globaldata {
-	struct volumedata *currentvolume; int fnsize, dirextension, blockshift; ULONG locknr;
+	struct volumedata *currentvolume; int fnsize, dirextension, blockshift; ULONG locknr; int indexing;
 } globaldata;
 
 static struct { BOOL res_alert; } alloc_data;
@@ -135,7 +135,20 @@ static BOOL FetchObject(ULONG dir, ULONG anodenr, union objectinfo *r, SIPTR *e,
 	return TRUE;
 }
 static BOOL CheckVolume(struct volumedata *v, BOOL w, SIPTR *e, globaldata *g) { (void)v; (void)w; (void)e; (void)g; return TRUE; }
-static LONG SearchInDir(ULONG d, STRPTR n, union objectinfo *i, globaldata *g) { (void)d; (void)n; (void)i; (void)g; return 0; }
+/* NameIsFree finds the name free; in an indexed directory CreateLink looks
+ * the new link up again, which the change of the object moved to movedblk */
+static int searches;
+static struct cdirblock movedblk;
+static LONG SearchInDir(ULONG d, STRPTR n, union objectinfo *i, globaldata *g)
+{
+	(void)d; (void)n;
+	if (g->indexing && ++searches > 1)
+	{
+		i->file.direntry = &newentry; i->file.dirblock = &movedblk;
+		return 1;
+	}
+	return 0;
+}
 static BOOL MakeDirEntry(BYTE type, UBYTE *name, UBYTE *buf, globaldata *g)
 {
 	struct direntry *d = (struct direntry *)buf;
@@ -336,6 +349,16 @@ static void test_createlink(void)
 			"CreateLink: the link anode points at the object's and the link's directory");
 		check(nfreed == 0 && removed == 0, "CreateLink: nothing is released on success");
 	}
+
+	/* indexed: the first link is looked up again after the object changed */
+	reset(); gd.indexing = 1; searches = 0;
+	ok = do_createlink(ST_FILE, &err);
+	gd.indexing = 0;
+	check(ok == DOSTRUE && searches == 2 && newlinkobj.file.dirblock == &movedblk,
+		"CreateLink: in an indexed directory the new link is looked up again after the object changed");
+	reset();
+	ok = do_createlink(ST_FILE, &err);
+	check(ok == DOSTRUE && newlinkobj.file.dirblock == &newblk, "CreateLink: without an index the new link stays where it was added");
 
 	/* MakeDirEntry fails: disk full, nothing to release */
 	reset(); make_ok = 0;
