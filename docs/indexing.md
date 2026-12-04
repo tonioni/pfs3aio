@@ -12,8 +12,9 @@ In the diagrams of blocks, solid arrows are the chain and dotted arrows are `own
 
 ## Using it
 
-Indexing is off on every volume until it is switched on, and it can be switched off again.
+Indexing is on for a volume that `pfsformat` made and off on every other volume until it is switched on, and it can be switched off again.
 
+- `pfsformat` switches it on for the new volume unless `NOINDEXING` is given.
 - `setindexing VOLUME: ON` switches a `PFS\1` or `PFS\2` volume to `PFS\3` and reindexes every directory without a usable index. A new directory gets its index once its first block is full.
 - `setindexing VOLUME: OFF` drops every index and switches the volume back to `PFS\1` or `PFS\2`.
 - `setindexing VOLUME: REINDEX` reindexes the directories that have no index yet.
@@ -55,7 +56,7 @@ A run of entries with one hash is never split, so outside the first block one le
 
 ### Volume
 
-Indexed directories have their own volume type, `PFS\3`, with the option `MODE_INDEXING`. Every build mounts it. The Format command never writes it, a volume gets it only from `setindexing`. Older handlers do not mount it.
+Indexed directories have their own volume type, `PFS\3`, with the option `MODE_INDEXING`. Every build mounts it. The handler formats `PFS\1` or `PFS\2`, and a volume gets `PFS\3` from `setindexing` or from `pfsformat`, which switches it on after the format unless `NOINDEXING` is given. Older handlers do not mount it.
 
 Large files are independent of it. `ACTION_SET_LARGEFILE` (`setlargefile`) switches them on as on `PFS\2`, and a build without large files does not mount a volume that has them.
 
