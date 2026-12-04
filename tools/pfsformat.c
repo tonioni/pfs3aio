@@ -14,7 +14,7 @@
 #include "versions.h"
 #include "../pfs3disk.h"
 
-#define TEMPLATE "DEVICE=DRIVE/K/A,NAME/K/A,NOICONS/S,QUICK/S,DELDIRBLOCKS=DD/K/N,FILENAMESIZE=FNSIZE/K/N,VERIFY/S,RESERVED/K"
+#define TEMPLATE "DEVICE=DRIVE/K/A,NAME/K/A,NOICONS/S,QUICK/S,DELDIRBLOCKS=DD/K/N,FILENAMESIZE=FNSIZE/K/N,VERIFY/S,RESERVED/K,NOINDEXING/S"
 #define DEVICE 0
 #define NAME 1
 #define NOICONS 2
@@ -23,16 +23,18 @@
 #define FNS 5
 #define VERIFY 6
 #define RESERVED 7
+#define NOINDEXING 8
 
 #define ACTION_SET_DELDIR 2221
 #define ACTION_SET_FNSIZE 2222
+#define ACTION_SET_INDEXING 2224
 #define ACTION_PFS_FORMAT 2225
 #define ID_PFS2_DISK (0x50465302L)	/* 'PFS\2' */
 /* the reserved area is at most 4096 + 255 * 8192 blocks of 4 KiB */
 #define MAXRESERVEDKIB (8176 * 1024)
 
 UBYTE *version = "$VER: PFSFormat " PFSFORMAT_REVISION " (" PFSFORMAT_DATE ")";
-LONG args[8];
+LONG args[9];
 
 struct Library *IconBase;
 
@@ -101,6 +103,22 @@ static ULONG ParseKiB(UBYTE *s)
 	if (*s || n > MAXRESERVEDKIB / unit)
 		return 0;
 	return n * unit;
+}
+
+/* a packet to the new volume, which the handler mounts after the inhibit
+ * ends: sent again for a while as long as there is no volume yet */
+static LONG VolumePkt(struct MsgPort *port, LONG action, LONG arg)
+{
+	LONG r, tries;
+
+	for (tries = 0; ; tries++)
+	{
+		if ((r = DoPkt(port, action, ID_PFS2_DISK, arg, 0, 0, 0)) || tries == 50 ||
+			(IoErr() != ERROR_NO_DISK && IoErr() != ERROR_DEVICE_NOT_MOUNTED))
+			break;
+		Delay(5);
+	}
+	return r;
 }
 
 /* TRUE once Ctrl-C was pressed */
@@ -216,15 +234,26 @@ int main(void)
 		if (!args[NOICONS])
 			AddIcons(drive);
 
-		if (args[DDBL] && !DoPkt(msgport, ACTION_SET_DELDIR, ID_PFS2_DISK, *(LONG *)args[DDBL], 0, 0, 0))
+		if (args[DDBL] && !VolumePkt(msgport, ACTION_SET_DELDIR, *(LONG *)args[DDBL]))
 		{
 			PutStr("Creating deldir blocks failed\n");
 			break;
 		}
-		if (args[FNS] && !DoPkt(msgport, ACTION_SET_FNSIZE, ID_PFS2_DISK, *(LONG *)args[FNS], 0, 0, 0))
+		if (args[FNS] && !VolumePkt(msgport, ACTION_SET_FNSIZE, *(LONG *)args[FNS]))
 		{
 			PutStr("Setting filenamesize failed\n");
 			break;
+		}
+		/* the new volume is empty: nothing to reindex */
+		if (!args[NOINDEXING] && !VolumePkt(msgport, ACTION_SET_INDEXING, 1))
+		{
+			if (IoErr() == ERROR_ACTION_NOT_KNOWN)
+				PutStr("Indexed directories are not supported by this device\n");
+			else
+			{
+				PutStr("Switching on indexed directories failed\n");
+				break;
+			}
 		}
 		rc = RETURN_OK;
 	} while (0);
@@ -258,6 +287,7 @@ static void PrintParameters(UBYTE *drive, UBYTE *name, ULONG kib)
 	else
 		PutStr("Delete directory  off\n");
 	Printf("File names        up to %ld characters\n", fns - 1);
+	Printf("Indexing          %s\n", args[NOINDEXING] ? "off" : "on");
 	Printf("Icons             %s\n\n", args[NOICONS] ? "no" : "yes");
 }
 
