@@ -420,7 +420,6 @@ void SearchBlocks(scanelement_t el[], uint32 seqlow, uint32 seqhigh,
 		if (aborting)
 		{
 			volume.showmsg("Aborting block search\n");
-			aborting = 0;
 			break;
 		}
 
@@ -497,9 +496,7 @@ uint32 SearchBlock(uint16 bloktype, uint32 seqnr, uint32 last, uint32 datestamp,
 
 		if (aborting)
 		{
-			// break search, don't break repair
 			volume.showmsg("Aborting block search\n");
-			aborting = 0;
 			break;
 		}
 
@@ -559,7 +556,6 @@ uint32 SearchLastReserved(volume_t *vol)
 		if (aborting)
 		{
 			volume.showmsg("Aborting filesystem search\n");
-			aborting = 0;
 			break;
 		}
 
@@ -617,7 +613,6 @@ uint32 SearchFileSystem(int32 startblok, int32 endblok)
 		if (aborting)
 		{
 			volume.showmsg("Aborting filesystem search\n");
-			aborting = 0;
 			break;
 		}
 
