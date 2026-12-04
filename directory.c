@@ -399,7 +399,8 @@ UBYTE *GetFullPath(union objectinfo *basispath, STRPTR filename,
 	while (!eop)
 	{
 		pathpart = filename;
-		index = strcspn(filename, "/:");
+		for (index = 0; filename[index] && filename[index] != '/' && filename[index] != ':'; index++)
+			;
 		parttype = filename[index];
 		filename[index] = 0x0;
 
@@ -4351,7 +4352,13 @@ void GetExtraFields(struct direntry *direntry, struct extrafields *extrafields)
 	UWORD *limit;
 	UWORD flags, i, minoffset;
 
-	memset(extra, 0, sizeof(*extra));
+	/* field by field, which every compiler stores inline */
+	extrafields->link = 0;
+	extrafields->uid = extrafields->gid = 0;
+	extrafields->prot = 0;
+	extrafields->virtualsize = 0;
+	extrafields->rollpointer = 0;
+	extrafields->fsizex = 0;
 	if ((direntry->next & 1) != 0 ||
 		direntry->next < sizeof(struct direntry) ||
 		offsetof(struct direntry, startofname) + direntry->nlength >= direntry->next)
@@ -4375,7 +4382,8 @@ void GetExtraFields(struct direntry *direntry, struct extrafields *extrafields)
 		{
 			if (fields - 1 < limit)
 			{
-				memset(extra, 0, sizeof(*extra));
+				for (i = 0; i < sizeof(extra->w) / 2; i++)
+					extra->w[i] = 0;
 				break;
 			}
 			extra->w[i] = *(--fields);
