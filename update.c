@@ -906,9 +906,17 @@ static BOOL UpdateDBLK (struct cachedblock *blk, ULONG newblocknr, globaldata *g
 
 	LOCK(blk);
 
-	/* get old anode (all 1-block anodes) */
-	if (!GetAnodeOfDBlk(dblk->blk.anodenr, oldblocknr, &anode, &prev, g))
-		return FALSE;
+	/* get old anode (all 1-block anodes), from the block if it names it;
+	 * 0 or a stale number falls back to the walk */
+	if (!dblk->blk.ownanode || !GetAnode(&anode, dblk->blk.ownanode, g) ||
+		anode.blocknr != oldblocknr)
+	{
+		if (!GetAnodeOfDBlk(dblk->blk.anodenr, oldblocknr, &anode, &prev, g))
+			return FALSE;
+		/* remember it; the block is written anyway */
+		if (anode.blocknr == oldblocknr && anode.nr != dblk->blk.anodenr)
+			dblk->blk.ownanode = anode.nr;
+	}
 
 	/* change it.. */
 	if (anode.blocknr != oldblocknr)
