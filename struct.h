@@ -389,6 +389,13 @@ struct rolloverinfo
 	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
 	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed))         \
 
+/* checks if CheckUpdate has to update the disk */
+#define IsCheckUpdateNeeded(rtbf_threshold)                         \
+	(g->currentvolume &&                                            \
+	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
+	(alloc_data.tobefreed_index > TBF_THRESHOLD) ||                 \
+	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed)))
+
 /* keep or free anodes when freeing blocks */
 enum freeblocktype {keepanodes, freeanodes};
 

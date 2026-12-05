@@ -270,6 +270,7 @@ void SAVEDS EntryPoint (void)
 	struct Message *msg;
 	UBYTE *mountname;
 	ULONG signal, dossig, timesig, notifysig, sleepsig, waitmask;
+	BOOL timers;
 #undef SysBase
 	struct ExecBase *SysBase;
 
@@ -384,6 +385,8 @@ void SAVEDS EntryPoint (void)
 		} else {
 			signal = Wait(waitmask);
 		}
+		/* packets alone are followed by HandleTimer after each one */
+		timers = signal != dossig || g->newvolumepending;
 
 		// Handle this here because dos list could be locked which would
 		// cause deadlock. Process any pending packet(s) and retry.
@@ -414,7 +417,8 @@ void SAVEDS EntryPoint (void)
 		}
 #endif
 
-		HandleTimer(g);
+		if (timers)
+			HandleTimer(g);
 
 		if (signal & dossig)
 		{
@@ -452,7 +456,8 @@ void SAVEDS EntryPoint (void)
 				}
 	
 				ReturnPacket (pkt, msgport, g);
-				CheckUpdate (RTBF_CHECK_TH, g);
+				if (IsCheckUpdateNeeded(RTBF_CHECK_TH))
+					CheckUpdate (RTBF_CHECK_TH, g);
 				/* A permanently nonempty DOS queue must not starve timer
 				 * replies. Blocks are unlocked and the packet is complete.
 				 */
