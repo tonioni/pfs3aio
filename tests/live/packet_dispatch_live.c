@@ -92,6 +92,7 @@ static struct functable functiontable1000[ACTION_SET_OWNER - 1000 + 1];
 
 #include "gen/PacketMutatesFilesystem.c"        /* the REAL functions from ../../dostohandlerinterface.c */
 #include "gen/RejectMetadataMutation.c"
+#define METADATA_ERROR (g->currentvolume && g->currentvolume->metadata_error)
 #include "gen/NormalCommands.c"
 #include "gen/InhibitedCommands.c"
 

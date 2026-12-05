@@ -245,6 +245,9 @@ static BOOL PacketMutatesFilesystem(struct DosPacket *action)
 	}
 }
 
+/* cheap test before RejectMetadataMutation */
+#define METADATA_ERROR (g->currentvolume && g->currentvolume->metadata_error)
+
 static BOOL RejectMetadataMutation(struct DosPacket *action, globaldata *g)
 {
 	if (!g->currentvolume || !g->currentvolume->metadata_error ||
@@ -286,7 +289,7 @@ void NormalCommands(struct DosPacket *action, globaldata *g)
 	action->dp_Res2 = 0;
 
 	packettype = action->dp_Type;
-	if (RejectMetadataMutation(action, g))
+	if (METADATA_ERROR && RejectMetadataMutation(action, g))
 		return;
 	if (packettype == ACTION_WRITE)
 	{
@@ -434,8 +437,8 @@ void NormalCommands(struct DosPacket *action, globaldata *g)
 	/* Open and CreateDir return a new entry/lock and check metadata_error
 	 * themselves; failing them afterwards would leak what they returned.
 	 */
-	if (packettype != ACTION_FINDUPDATE && packettype != ACTION_FINDOUTPUT &&
-		packettype != ACTION_CREATE_DIR)
+	if (METADATA_ERROR && packettype != ACTION_FINDUPDATE &&
+		packettype != ACTION_FINDOUTPUT && packettype != ACTION_CREATE_DIR)
 		RejectMetadataMutation(action, g);
 }
 

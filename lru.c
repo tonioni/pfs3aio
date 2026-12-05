@@ -101,15 +101,21 @@
 BOOL InitLRU (globaldata *g, UWORD reserved_blksize)
 {
   int i;
+  UBYTE resshift;
 
 	ENTER("InitLRU");
 
-	if (g->glob_lrudata.LRUarray && g->glob_lrudata.reserved_blksize == reserved_blksize)
+	/* the hash key counts reserved blocks: a new key needs a new cache */
+	for (resshift = 0; (1UL << (resshift + BLOCKSHIFT)) < reserved_blksize; resshift++)
+		;
+	if (g->glob_lrudata.LRUarray && g->glob_lrudata.reserved_blksize == reserved_blksize &&
+		g->glob_lrudata.resshift == resshift)
 		return TRUE;
 
 	DeallocLRU(g);
 
 	g->glob_lrudata.reserved_blksize = reserved_blksize;
+	g->glob_lrudata.resshift = resshift;
 
 	i = g->dosenvec->de_NumBuffers;
 
@@ -137,9 +143,11 @@ BOOL InitLRU (globaldata *g, UWORD reserved_blksize)
 }
 
 /* Pick a cache block that can be released: the least recently used one that
- * is not locked, written out first if dirty. The returned block is flushed
- * and still linked in LRUqueue. Returns NULL if there is none.
+ * is not locked, written out first if dirty. The returned block is decoupled,
+ * not cleared, and still linked in LRUqueue. Returns NULL if there is none.
  */
+static void DecoupleBlock(struct cachedblock *block, globaldata *g);
+
 static struct lru_cachedblock *EvictLRU(globaldata *g)
 {
   struct lru_cachedblock *lrunode;
@@ -182,7 +190,8 @@ static struct lru_cachedblock *EvictLRU(globaldata *g)
 			lrunode->cblk.oldblocknr = 0;
 		}
 
-		FlushBlock(&lrunode->cblk, g);
+		/* the caller clears it */
+		DecoupleBlock(&lrunode->cblk, g);
 		return lrunode;
 	}
 	return NULL;
@@ -199,6 +208,9 @@ static LONG SetLRUSize(globaldata *g, LONG requested, LONG limit)
 	struct lru_cachedblock **array, *node;
 	LONG count = g->glob_lrudata.poolsize, i;
 	BOOL warned = FALSE;
+
+	/* buffers may be freed: the anode blocks found lately are looked up again */
+	memset(g->glob_anodedata.recent, 0, sizeof(g->glob_anodedata.recent));
 
 	if (!g->glob_lrudata.reserved_blksize)
 		return 0;
@@ -274,6 +286,8 @@ LONG ResizeLRU(globaldata *g, LONG requested)
 void DeallocLRU(globaldata *g)
 {
 	int j;
+
+	memset(g->glob_anodedata.recent, 0, sizeof(g->glob_anodedata.recent));
 	if (g->glob_lrudata.LRUarray) {
 		for(j = 0; j < g->glob_lrudata.poolsize; j++)
 			if (g->glob_lrudata.LRUarray[j])
@@ -288,10 +302,11 @@ void DeallocLRU(globaldata *g)
 
 
 /* Allocate a block from the LRU chain and make
-** it current LRU.
+** it current LRU. Its data is cleared unless fill,
+** for a caller that reads all of it (AllocLRURead).
 ** Returns NULL if none available
 */
-struct cachedblock *AllocLRU (globaldata *g)
+struct cachedblock *GetLRU (BOOL fill, globaldata *g)
 {
   struct lru_cachedblock *lrunode;
   int retries = 0;
@@ -310,7 +325,13 @@ retry:
 	{
 		lrunode = EvictLRU(g);
 		if (lrunode)
+		{
+			if (fill)
+				memset(&lrunode->cblk, 0, sizeof(struct cachedblock));
+			else
+				memset(&lrunode->cblk, 0, sizeof(struct cachedblock) + g->glob_lrudata.reserved_blksize);
 			goto ready;
+		}
 	}
 	else
 	{
@@ -393,10 +414,9 @@ void ResToBeFreed(ULONG blocknr, globaldata *g)
 /* Makes a cached block ready for reuse:
 ** - Remove from queue
 ** - (dirblock) Decouple all references to the block
-** - wipe memory
 ** NOTE: NOT REMOVED FROM LRU!
 */
-void FlushBlock (struct cachedblock *block, globaldata *g)
+static void DecoupleBlock (struct cachedblock *block, globaldata *g)
 {
   lockentry_t *le;
 
@@ -443,7 +463,12 @@ void FlushBlock (struct cachedblock *block, globaldata *g)
 		}
 	}
 
-	/* wipe memory */
+}
+
+/* DecoupleBlock and wipe the memory */
+void FlushBlock (struct cachedblock *block, globaldata *g)
+{
+	DecoupleBlock(block, g);
 	memset(block, 0, sizeof(struct cachedblock) + g->glob_lrudata.reserved_blksize);
 }
 
@@ -542,7 +567,7 @@ struct cachedblock *CheckCache (struct MinList *list, UWORD mask, ULONG blocknr,
 {
   struct cachedblock *block;
 
-	for (block = HeadOf(&list[(blocknr/2)&mask]); block->next; block=block->next)
+	for (block = HeadOf(&list[HASHKEY(blocknr)&mask]); block->next; block=block->next)
 	{
 		if (block->blocknr == blocknr)
 		{
