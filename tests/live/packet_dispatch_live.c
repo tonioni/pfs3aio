@@ -81,7 +81,7 @@ static SIPTR handle(struct DosPacket *a, globaldata *g)
 HANDLER(NotKnown) HANDLER(NotYetImplemented) HANDLER(dd_WriteSFS) HANDLER(dd_SeekRead)
 HANDLER(dd_AddNotify) HANDLER(dd_RemoveNotify) HANDLER(dd_KillEmpty) HANDLER(dd_RemoveDirEntry)
 HANDLER(dd_Sleep) HANDLER(dd_MakeRollover) HANDLER(dd_SetRollover) HANDLER(dd_IsPFS2)
-HANDLER(dd_SignalIdle) HANDLER(dd_SetDeldir) HANDLER(dd_SetFileSize)
+HANDLER(dd_SignalIdle) HANDLER(dd_SetDeldir) HANDLER(dd_SetFileSize) HANDLER(dd_SetIndexing)
 HANDLER(dd_InhibitOff) HANDLER(dd_Format) HANDLER(dd_Unlock) HANDLER(dd_Info) HANDLER(dd_Quit)
 HANDLER(dd_SerializeDisk)
 static int formats_reserved;
@@ -92,6 +92,7 @@ static struct functable functiontable1000[ACTION_SET_OWNER - 1000 + 1];
 
 #include "gen/PacketMutatesFilesystem.c"        /* the REAL functions from ../../dostohandlerinterface.c */
 #include "gen/RejectMetadataMutation.c"
+#define METADATA_ERROR (g->currentvolume && g->currentvolume->metadata_error)
 #include "gen/NormalCommands.c"
 #include "gen/InhibitedCommands.c"
 
@@ -153,6 +154,7 @@ static const struct mpkt mutating[] =
 	{ "MORE_CACHE 5", ACTION_MORE_CACHE, 5, 0, 0 },
 	{ "SET_DELDIR 0", ACTION_SET_DELDIR, 0, 0, 0 },
 	{ "SET_FNSIZE 1", ACTION_SET_FNSIZE, 0, 1, 0 },
+	{ "SET_INDEXING 1", ACTION_SET_INDEXING, 0, 1, 0 },
 	{ "SET_ROLLOVER set", ACTION_SET_ROLLOVER, 0, 0, (SIPTR)&ri_set },
 };
 #define NMUT ((int)(sizeof(mutating) / sizeof(mutating[0])))
@@ -183,6 +185,7 @@ static const struct mpkt readonly[] =
 	{ "SET_DELDIR -1", ACTION_SET_DELDIR, 0, -1, 0 },
 	{ "SET_FNSIZE 0", ACTION_SET_FNSIZE, 0, 0, 0 },
 	{ "SET_LARGEFILE 0", ACTION_SET_LARGEFILE, 0, 0, 0 },
+	{ "SET_INDEXING 0", ACTION_SET_INDEXING, 0, 0, 0 },
 	{ "SET_ROLLOVER read", ACTION_SET_ROLLOVER, 0, 0, (SIPTR)&ri_get },
 	{ "SET_ROLLOVER NULL", ACTION_SET_ROLLOVER, 0, 0, 0 },
 };

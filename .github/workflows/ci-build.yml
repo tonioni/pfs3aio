@@ -102,6 +102,7 @@ jobs:
             tools/setdeldir
             tools/setfnsize
             tools/setlargefile
+            tools/setindexing
             tools/pfsformat
           if-no-files-found: error
 
@@ -167,7 +168,7 @@ jobs:
         env:
           HANDLER: ${{ matrix.handler }}
           SETLARGEFILE: ${{ matrix.setlargefile }}
-        run: python3 tests/pfsdoctor_damage.py --handler "$HANDLER" --doctor pfsdoctor/pfsdoctor --limit 180 ${SETLARGEFILE:+--largefile "$SETLARGEFILE"}
+        run: python3 tests/pfsdoctor_damage.py --handler "$HANDLER" --doctor pfsdoctor/pfsdoctor --setindexing tools/setindexing --limit 180 ${SETLARGEFILE:+--largefile "$SETLARGEFILE"}
 
       - name: Upload the AmigaDOS output
         if: failure() || cancelled()
@@ -226,7 +227,7 @@ jobs:
           chmod +x \
             pfs3aio pfs3aio-custom pfs3aio-largefile pfs3aio-largefile-custom \
             pfsdoctor/pfsdoctor \
-            tools/setdeldir tools/setfnsize tools/setlargefile tools/pfsformat
+            tools/setdeldir tools/setfnsize tools/setlargefile tools/setindexing tools/pfsformat
 
       - name: Build distribution
         env:

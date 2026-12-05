@@ -438,23 +438,50 @@ static void DropReservedBlock(struct cachedblock *blk, globaldata *g)
 
 /*
  * Frees an empty dirblock: unlinks its anode and releases its location.
- * The first block of a directory is kept. Returns 1 if freed, 0 if it is
+ * The first block of a directory and the index, root and leaf blocks of an
+ * indexed directory are kept. Returns 1 if freed, 0 if it is
  * the first block (or the head anode is unreadable), -1 if the block is not
  * in its chain or the chain could not be changed.
  */
 WORD FreeEmptyDBlk(struct cachedblock *cblk, globaldata *g)
 {
-  struct cdirblock *blk = (struct cdirblock *)cblk;
-  struct canode anode;
-  ULONG previous;
+	struct cdirblock *blk = (struct cdirblock *)cblk;
+	ULONG nr;
+
+	/* index and root blocks have no entries but stay; an empty leaf stays
+	 * in the index until IxFreeLeaf takes it out */
+	if (g->indexing && (IX_ISMETA(&blk->blk) || blk->blk.not_used == IXT_LEAF))
+		return 0;
+	return FreeDirBlock(cblk, &nr, g);
+}
+
+/* FreeEmptyDBlk for any empty dirblock; its anode in *nr */
+WORD FreeDirBlock(struct cachedblock *cblk, ULONG *nr, globaldata *g)
+{
+	struct cdirblock *blk = (struct cdirblock *)cblk;
+	struct canode anode;
+	ULONG previous;
 
 	if (!GetAnodeOfDBlk(blk->blk.anodenr, blk->blocknr, &anode, &previous, g))
 		return previous ? -1 : 0;
-	if (anode.blocknr != blk->blocknr)
+	*nr = anode.nr;
+	return FreeDBlkOfAnode(cblk, &anode, previous, g);
+}
+
+/*
+ * FreeEmptyDBlk for a caller that walked the chain: anode is the anode of
+ * the block, previous the anode before it (0 for the first block, which is
+ * kept). Returns as FreeEmptyDBlk.
+ */
+WORD FreeDBlkOfAnode(struct cachedblock *cblk, struct canode *anode, ULONG previous, globaldata *g)
+{
+	struct cdirblock *blk = (struct cdirblock *)cblk;
+
+	if (anode->blocknr != blk->blocknr)
 		return -1;
 	if (!previous)
 		return 0;
-	if (!RemoveFromAnodeChain(&anode, previous, blk->blk.anodenr, g))
+	if (!RemoveFromAnodeChain(anode, previous, blk->blk.anodenr, g))
 		return -1;
 	DropReservedBlock(cblk, g);
 	return 1;
@@ -731,10 +758,7 @@ static BOOL CommitRoot (globaldata *g)
  */
 void CheckUpdate (ULONG rtbf_threshold, globaldata *g)
 {
-	if (g->currentvolume &&
-	   ((alloc_data.rtbf_index > rtbf_threshold) ||
-	    (alloc_data.tobefreed_index > TBF_THRESHOLD) ||
-		(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed)))
+	if (IsCheckUpdateNeeded(rtbf_threshold))
 	{
 		UpdateDisk (g);
 
@@ -909,9 +933,17 @@ static BOOL UpdateDBLK (struct cachedblock *blk, ULONG newblocknr, globaldata *g
 
 	LOCK(blk);
 
-	/* get old anode (all 1-block anodes) */
-	if (!GetAnodeOfDBlk(dblk->blk.anodenr, oldblocknr, &anode, &prev, g))
-		return FALSE;
+	/* get old anode (all 1-block anodes), from the block if it names it;
+	 * 0 or a stale number falls back to the walk */
+	if (!dblk->blk.ownanode || !GetAnode(&anode, dblk->blk.ownanode, g) ||
+		anode.blocknr != oldblocknr)
+	{
+		if (!GetAnodeOfDBlk(dblk->blk.anodenr, oldblocknr, &anode, &prev, g))
+			return FALSE;
+		/* remember it; the block is written anyway */
+		if (anode.blocknr == oldblocknr && anode.nr != dblk->blk.anodenr)
+			dblk->blk.ownanode = anode.nr;
+	}
 
 	/* change it.. */
 	if (anode.blocknr != oldblocknr)

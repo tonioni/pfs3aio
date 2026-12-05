@@ -15,7 +15,9 @@ clean and no file is lost but those of a damaged dirblock or entry. On an
 undamaged volume both CHECKs are clean and REPAIR fixes nothing. The deldir
 slots of the rootblock extension have to match the deldir size after every
 scenario. With --largefile the volume has 4096 byte blocks, so it is PFS\\2,
-and setlargefile turns on its large file mode.
+and setlargefile turns on its large file mode. With --setindexing the index
+scenarios switch indexing on in their copy with setindexing before the
+damage.
 """
 
 import argparse
@@ -33,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pfs3img import Image, u16, u32
+from pfs3img import IXT_LEAF, Image, u16, u32
 
 DOSTYPE = "0x50465303"
 ROOTBLOCK = 2
@@ -162,6 +164,25 @@ def dirblock_id(path, nr=1):
 def dirblock_head(path):
     """The first dirblock of /d lost its id."""
     return dirblock_id(path, 0)
+
+
+def index_leaf(path):
+    """A leaf of the index of /d lost its tag, so the index no longer agrees
+    with the blocks of the directory."""
+    img = Image(path)
+    head = img.lookup("d")
+    if img.dirindex("d") is None:
+        img.close()
+        raise RuntimeError("/d has no index")
+    blk = [
+        b
+        for _, b, ents in img.chain(head)
+        if ents and u16(img.reserved(b), 2) == IXT_LEAF
+    ][-1]
+    off = blk * img.secsize + 2
+    img.close()
+    poke(path, off, b"\0\0")
+    return f"tag of leaf {blk} of /d cleared"
 
 
 def deldir_size(path):
@@ -523,6 +544,13 @@ SCENARIOS = [
         "fixed": "chain loops, cut",
     },
     {
+        "name": "index-leaf",
+        "damage": index_leaf,
+        "indexing": True,
+        "error": "Directory index does not agree with the directory blocks",
+        "fixed": "Directory index dropped, the directory is scanned",
+    },
+    {
         "name": "dirblock-id",
         "damage": dirblock_id,
         "error": "Corrupt directory block",
@@ -748,10 +776,14 @@ def lines(path, prefix):
     return [ln for ln in text(path).splitlines() if ln.startswith(prefix)]
 
 
-def run(m, sc, base, work):
+def run(m, sc, base, work, indexing_on):
     """Runs one scenario; returns what was damaged and what went wrong."""
     hdf = work / (sc["name"] + ".hdf")
     shutil.copyfile(base, hdf)
+    errs = []
+    if sc.get("indexing"):
+        on = m.boot(sc["name"] + "-on", hdf, indexing_on)
+        errs += ["indexed, CHECK: " + ln for ln in lines(on / "check0.txt", "ERROR:")]
     if sc.get("powercut"):
         m.boot(
             sc["name"] + "-copy",
@@ -768,7 +800,7 @@ def run(m, sc, base, work):
         lines(out / "check1.txt", "ERROR:"),
         lines(out / "repair.txt", "FIXED:"),
     )
-    errs = [
+    errs += [
         f"pfsdoctor did not run for {f}"
         for f in ("check1.txt", "repair.txt", "check2.txt")
         if "Checking rootblock" not in text(out / f)
@@ -821,6 +853,11 @@ def main():
         help="4096 byte blocks and large file mode, set with this setlargefile",
     )
     ap.add_argument(
+        "--setindexing",
+        metavar="SETINDEXING",
+        help="run the index scenarios, switching indexing on with this setindexing",
+    )
+    ap.add_argument(
         "--work", help="default build/tests/pfsdoctor/<system>-<normal or largefile>"
     )
     ap.add_argument(
@@ -845,7 +882,12 @@ def main():
     for var in ("AMIGA_SYSTEM", "AMIGA_KICKSTART"):
         if not os.environ.get(var):
             sys.exit(f"{var} is not set, run in an amiga-fsuae OS image")
-    scenarios = [sc for sc in SCENARIOS if a.largefile or not sc.get("largefile")]
+    scenarios = [
+        sc
+        for sc in SCENARIOS
+        if (a.largefile or not sc.get("largefile"))
+        and (a.setindexing or not sc.get("indexing"))
+    ]
     names = [sc["name"] for sc in scenarios]
     for n in a.scenario or []:
         if n not in names:
@@ -858,8 +900,17 @@ def main():
         )
     ).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    tools = [Path(a.doctor).resolve()] + (
-        [Path(a.largefile).resolve()] if a.largefile else []
+    tools = (
+        [Path(a.doctor).resolve()]
+        + ([Path(a.largefile).resolve()] if a.largefile else [])
+        + ([Path(a.setindexing).resolve()] if a.setindexing else [])
+    )
+    # the CHECK inhibits the volume, which writes what setindexing changed
+    indexing_on = (
+        f"OUT:{Path(a.setindexing).name} PFS0: ON >OUT:setindexing.txt\n"
+        "OUT:pfsdoctor PFS0: CHECK NONINTERACTIVE >OUT:check0.txt\n"
+        if a.setindexing
+        else ""
     )
     m = Machine(work, tools, a.limit)
 
@@ -933,7 +984,7 @@ def main():
     def one(sc):
         mm = machines.get()
         try:
-            return run(mm, sc, base, work)
+            return run(mm, sc, base, work, indexing_on)
         except Exception as e:  # noqa: BLE001
             return "", [f"{type(e).__name__}: {e}"]
         finally:

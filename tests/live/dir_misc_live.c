@@ -61,7 +61,7 @@ struct fileinfo { struct direntry *direntry; struct cdirblock *dirblock; };
 struct volumeinfo { ULONG root; struct volumedata *volume; };
 struct deldirinfo { ULONG special; struct volumedata *volume; };
 union objectinfo { struct fileinfo file; struct volumeinfo volume; struct deldirinfo deldir; };
-struct volumedata { int metadata_error; void *dirblks; };
+struct volumedata { int metadata_error; void *dirblks; ULONG reindexdir, reindexanchor, reindexnext; };
 union listtype { struct { unsigned pad:11, dir:1, type:2, access:2; } flags; UWORD value; };
 typedef union listtype listtype;
 typedef struct listentry { int dummy; } listentry_t;
@@ -196,6 +196,7 @@ static LONG ErrorMsg(CONST_STRPTR msg, void *arg, globaldata *g) { (void)arg; (v
 
 struct anodewalk { ULONG mark; ULONG steps; };
 #include "gen/GetNextAnode.c"			/* the REAL function from ../../anodes.c */
+static void IxForget(ULONG diranodenr, BOOL all, globaldata *g) { (void)diranodenr; (void)all; (void)g; }
 #include "gen/DeleteDir.c"			/* the REAL functions from ../../directory.c */
 #include "gen/KillEmpty.c"
 #include "gen/NewDir.c"

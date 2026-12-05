@@ -497,7 +497,7 @@ static rootblock_t *MakeRootBlock (DSTR diskname, ULONG reservedkib, SIPTR *erro
 	rbl->options |= options;
 
 	// Store geometry if partition only drive or new format type
-	if (env[DE_LOWCYL] == 0 || disktype == ID_PFS2_DISK) {
+	if (env[DE_LOWCYL] == 0 || disktype != ID_PFS_DISK) {
 		rbl->options |= MODE_STORED_GEOM;
 	}
 
@@ -507,7 +507,7 @@ static rootblock_t *MakeRootBlock (DSTR diskname, ULONG reservedkib, SIPTR *erro
 		return NULL;
 	}
 
-	if (rbl->disktype == ID_PFS2_DISK) {
+	if (rbl->disktype != ID_PFS_DISK) {
 		g->supermode = 1;
 		rbl->options |= MODE_SUPERINDEX;
 #if WARN_EXPERIMENTAL
@@ -565,6 +565,10 @@ BOOL MakeRBlkExtension (globaldata *g)
 		FreeReservedBlock (blocknr, g);
 		return FALSE;
 	}
+	/* the lost extension held the epoch: no index written so far is valid,
+	 * one written after the mount advanced the datestamp is */
+	if (volume->rootblk->options & MODE_INDEXING)
+		volume->rblkextension->blk.index_epoch = volume->rootblk->datestamp + 1;
 
 	volume->rootblk->options |= MODE_EXTENSION;
 	volume->rootblockchangeflag = TRUE;

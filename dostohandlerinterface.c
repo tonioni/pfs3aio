@@ -239,11 +239,15 @@ static BOOL PacketMutatesFilesystem(struct DosPacket *action)
 			return action->dp_Arg2 != -1;
 		case ACTION_SET_FNSIZE:
 		case ACTION_SET_LARGEFILE:
+		case ACTION_SET_INDEXING:
 			return action->dp_Arg2 != 0;
 		default:
 			return FALSE;
 	}
 }
+
+/* cheap test before RejectMetadataMutation */
+#define METADATA_ERROR (g->currentvolume && g->currentvolume->metadata_error)
 
 static BOOL RejectMetadataMutation(struct DosPacket *action, globaldata *g)
 {
@@ -286,7 +290,7 @@ void NormalCommands(struct DosPacket *action, globaldata *g)
 	action->dp_Res2 = 0;
 
 	packettype = action->dp_Type;
-	if (RejectMetadataMutation(action, g))
+	if (METADATA_ERROR && RejectMetadataMutation(action, g))
 		return;
 	if (packettype == ACTION_WRITE)
 	{
@@ -373,6 +377,10 @@ void NormalCommands(struct DosPacket *action, globaldata *g)
 			break;
 #endif
 
+		case ACTION_SET_INDEXING:
+			action->dp_Res1 = dd_SetIndexing(action, g);
+			break;
+
 #if EXTENDED_PACKETS_OS4
 		/* 64 bit seek and size, values in a struct DosPacket64 */
 		case ACTION_CHANGE_FILE_POSITION64:
@@ -434,8 +442,8 @@ void NormalCommands(struct DosPacket *action, globaldata *g)
 	/* Open and CreateDir return a new entry/lock and check metadata_error
 	 * themselves; failing them afterwards would leak what they returned.
 	 */
-	if (packettype != ACTION_FINDUPDATE && packettype != ACTION_FINDOUTPUT &&
-		packettype != ACTION_CREATE_DIR)
+	if (METADATA_ERROR && packettype != ACTION_FINDUPDATE &&
+		packettype != ACTION_FINDOUTPUT && packettype != ACTION_CREATE_DIR)
 		RejectMetadataMutation(action, g);
 }
 
@@ -499,6 +507,7 @@ void InhibitedCommands(struct DosPacket *action, globaldata *g)
 
 		case ACTION_SET_FNSIZE:
 		case ACTION_SET_LARGEFILE:
+		case ACTION_SET_INDEXING:
 		case ACTION_FINDINPUT:      // Open(.., MODE_OLDFILE)
 		case ACTION_FINDOUTPUT:     // Open(.., MODE_NEWFILE)
 		case ACTION_FINDUPDATE:     // Open(.., MODE_READWRITE)

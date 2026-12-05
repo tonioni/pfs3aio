@@ -7,7 +7,7 @@
  * cache can not grow any more" (ResizeLRU is SetLRUSize limited to MAX_BUFFERS). The REAL ResizeLRU and EvictLRU (used when shrinking)
  * are lifted from lru.c; the allocator (AllocVec/FreeVec with a registry that
  * detects leaks and double frees and can fail on demand or when memory is
- * "exhausted"), the list primitives, FlushBlock and ISLOCKED are mocks.
+ * "exhausted"), the list primitives, DecoupleBlock and ISLOCKED are mocks.
  * MIN_BUFFERS / MAX_BUFFERS are copied from lru.c.
  *
  * Proven:
@@ -68,6 +68,7 @@ typedef struct globaldata
 	} glob_lrudata;
 	ULONG locknr;
 	struct DosEnvec *dosenvec;
+	struct { void *recent[8]; } glob_anodedata;
 } globaldata;
 
 #define ISLOCKED(blk) ((blk)->used == g->locknr)
@@ -131,7 +132,7 @@ static int is_live(void *p, size_t *size, ULONG *flags)
 	return 0;
 }
 
-static void FlushBlock(struct cachedblock *b, globaldata *g) { nflush++; b->next = b->prev = NULL; b->used = 0; b->changeflag = 0; }
+static void DecoupleBlock(struct cachedblock *b, globaldata *g) { nflush++; b->next = b->prev = NULL; b->used = 0; b->changeflag = 0; }
 static void UpdateDatestamp(struct cachedblock *b, globaldata *g) {}
 static ULONG RawWrite(UBYTE *d, ULONG n, ULONG blk, globaldata *g) { return 0; }
 static void ResToBeFreed(ULONG blk, globaldata *g) {}

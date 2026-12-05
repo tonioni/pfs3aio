@@ -313,6 +313,49 @@ BOOL CorrectAnode (struct canode *anode, ULONG *anodeoffset, struct anodewalk *w
 /*
  * Retrieve an anode from disk
  */
+/* TRUE if the anode block that would hold anodenr does not exist: a zero
+ * entry in the index or superindex on the way to it. FALSE if it exists or
+ * a block on the way cannot be read.
+ */
+BOOL AnodeMissing (ULONG anodenr, globaldata *g)
+{
+  ULONG temp;
+  UWORD seqnr, nr;
+  struct cindexblock *blk;
+  struct volumedata *volume = g->currentvolume;
+
+	if (!andata.anodesperblock || !andata.indexperblock)
+		return FALSE;
+	if (g->anodesplitmode)
+		seqnr = ((anodenr_t *)&anodenr)->seqnr;
+	else
+	{
+		if ((UWORD)(anodenr >> 16) >= andata.anodesperblock)
+			return FALSE;
+		seqnr = divide(anodenr, andata.anodesperblock);
+	}
+	temp = divide(seqnr, andata.indexperblock);
+	nr = temp;
+	if (g->supermode)
+	{
+		ULONG super = divide(nr, andata.indexperblock);
+
+		if (!volume->rblkextension || (UWORD)super > MAXSUPER)
+			return FALSE;
+		if (!volume->rblkextension->blk.superindex[(UWORD)super])
+			return TRUE;
+		if (!(blk = GetSuperBlock((UWORD)super, g)))
+			return FALSE;
+		if (!blk->blk.index[super >> 16])
+			return TRUE;
+	}
+	else if (nr > MAXSMALLINDEXNR || !volume->rootblk->idx.small.indexblocks[nr])
+		return TRUE;
+	if (!(blk = GetIndexBlock(nr, g)))
+		return FALSE;
+	return !blk->blk.index[temp >> 16];
+}
+
 BOOL GetAnode (struct canode *anode, ULONG anodenr, globaldata *g)
 {
   ULONG temp;
@@ -601,6 +644,15 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 
 	if (!andata.indexperblock)
 		return NULL;
+
+	/* one found lately, if its cache buffer still holds it */
+	ablock = andata.recent[seqnr & (ANBLK_RECENT - 1)];
+	if (ablock && ablock->blk.id == ABLKID && ablock->blk.seqnr == seqnr && ablock->volume == volume &&
+		ablock->blocknr)
+	{
+		MakeLRU(ablock);
+		return ablock;
+	}
 	temp = divide (seqnr, andata.indexperblock);
 
 	/* not in cache, put it in */
@@ -621,9 +673,9 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 	/* check cache */
 	ablock = (struct canodeblock *)CheckCache (volume->anblks, HASHM_ANODE, blocknr, g);
 	if (ablock)
-		return ablock;
+		return andata.recent[seqnr & (ANBLK_RECENT - 1)] = ablock;
 
-	if (!(ablock = (struct canodeblock *)AllocLRU(g)))
+	if (!(ablock = (struct canodeblock *)AllocLRURead(g)))
 	{
 		DBERR(ErrorTrace(5,"GetAnodeBlock","ERR: alloclru failed\n"));
 		return NULL;
@@ -657,7 +709,7 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 	ablock->changeflag = FALSE;
 	Hash (ablock, volume->anblks, HASHM_ANODE);
 
-	return ablock;
+	return andata.recent[seqnr & (ANBLK_RECENT - 1)] = ablock;
 }
 
 
@@ -775,7 +827,7 @@ struct cindexblock *GetIndexBlock (UWORD nr, globaldata *g)
 	}
 
 	/* allocate space from cache */
-	if (!(indexblk = (struct cindexblock *)AllocLRU(g))) {
+	if (!(indexblk = (struct cindexblock *)AllocLRURead(g))) {
 		DBERR(ErrorTrace(5, "GetIndexBlock", "ERR: AllocLRU. %lu %lu %08lx %lu\n", nr, andata.indexperblock, temp, blocknr));
 		return NULL;
 	}
@@ -913,7 +965,7 @@ struct cindexblock *GetSuperBlock (UWORD nr, globaldata *g)
 	}
 
 	/* allocate space from cache */
-	if (!(superblk = (struct cindexblock *)AllocLRU(g))) {
+	if (!(superblk = (struct cindexblock *)AllocLRURead(g))) {
 		DBERR(ErrorTrace(1, "GetSuperBlock", "ERR: AllocLRU error. %lu %lu\n", nr, blocknr));
 		return NULL;
 	}

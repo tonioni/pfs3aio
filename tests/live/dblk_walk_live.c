@@ -1,4 +1,4 @@
-/* LIVE @src update.c @func GetAnodeOfDBlk @func UpdateDBLK @func DropReservedBlock @func FreeEmptyDBlk @func RemoveEmptyDBlocks
+/* LIVE @src update.c @func GetAnodeOfDBlk @func UpdateDBLK @func DropReservedBlock @func FreeDBlkOfAnode @func FreeDirBlock @func FreeEmptyDBlk @func RemoveEmptyDBlocks
  *
  * GetAnodeOfDBlk(anodenr, blocknr, anode*, prev*, g) walks the anode chain of
  * a dir block to the anode of block `blocknr`, with a walk record so that a
@@ -24,6 +24,9 @@
  *  FALSE from the walk -> FALSE without the "inconsistency" message (that is
  *  only for a chain without the block) and without saving anything, even if
  *  the leftover anode of a failed read happens to carry the wanted blocknr.
+ *  A block that names its own anode (ownanode) is updated with one anode
+ *  read; a stale or empty number falls back to the walk, and the walk stores
+ *  the anode it found in a block behind the first (not in the first).
  * RemoveEmptyDBlocks (through FreeEmptyDBlk): empty blocks behind the first
  *  one with a good chain are removed (prev passed on); blocks whose chain
  *  loops / can't be read / lacks the block are kept, unlocked again, updateok
@@ -61,7 +64,7 @@ struct dirblock
 {
 	UWORD id, not_used;
 	ULONG datestamp;
-	UWORD not_used_2[2];
+	ULONG ownanode;
 	ULONG anodenr, parent;
 	UBYTE entries[16];
 };
@@ -81,7 +84,11 @@ typedef struct globaldata
 	ULONG locknr;
 	BOOL updateok;
 	struct volumedata *currentvolume;
+	UBYTE indexing;
 } globaldata;
+
+#define IX_ISMETA(b) ((void)(b), 0)
+#define IXT_LEAF 0xfffd
 
 /* macros as in struct.h / blocks.h / update.c */
 #define LOCK(blk) ((blk)->used = g->locknr)
@@ -169,6 +176,8 @@ static void mock_remove(struct MN *n) { n->prev->next = n->next; n->next->prev =
 #include "gen/GetAnodeOfDBlk.c"                  /* the REAL functions from ../../update.c */
 #include "gen/UpdateDBLK.c"
 #include "gen/DropReservedBlock.c"
+#include "gen/FreeDBlkOfAnode.c"
+#include "gen/FreeDirBlock.c"
 #include "gen/FreeEmptyDBlk.c"
 #include "gen/RemoveEmptyDBlocks.c"
 #undef updateok				/* only the lifted code needs the macro */
@@ -281,6 +290,34 @@ static BOOL update(ULONG anodenr, ULONG oldblocknr, ULONG newblocknr)
 	ntrysave = nerrmsg = nrehash = 0; saved_nr = saved_blocknr = 0;
 	getcalls = 0; runaway = 0;
 	return UpdateDBLK((struct cachedblock *)&DB1, newblocknr, &G);
+}
+
+static BOOL update_self(ULONG anodenr, ULONG self, ULONG oldblocknr, ULONG newblocknr)
+{
+	memset(&DB1, 0, sizeof DB1);
+	DB1.blk.anodenr = anodenr;
+	DB1.blk.ownanode = self;
+	DB1.oldblocknr = oldblocknr;
+	DB1.blocknr = newblocknr;
+	ntrysave = nerrmsg = nrehash = 0; saved_nr = saved_blocknr = 0;
+	getcalls = 0; runaway = 0;
+	return UpdateDBLK((struct cachedblock *)&DB1, newblocknr, &G);
+}
+
+static void test_self(void)
+{
+	reset();
+	chain(20, 3, 200);
+	CHECK(update_self(20, 22, 202, 570) == TRUE && saved_nr == 22 && saved_blocknr == 570 && getcalls == 1,
+		"own anode named: one read (%lu reads, saved %lu)", (unsigned long)getcalls, (unsigned long)saved_nr);
+	CHECK(update_self(20, 21, 202, 571) == TRUE && saved_nr == 22 && DB1.blk.ownanode == 22,
+		"stale own anode: walk, then stored (saved %lu, field %lu)", (unsigned long)saved_nr, (unsigned long)DB1.blk.ownanode);
+	CHECK(update_self(20, 0, 201, 572) == TRUE && saved_nr == 21 && DB1.blk.ownanode == 21,
+		"no own anode: walk, then stored (field %lu)", (unsigned long)DB1.blk.ownanode);
+	CHECK(update_self(20, 0, 200, 573) == TRUE && saved_nr == 20 && DB1.blk.ownanode == 0,
+		"first block: field stays 0 (field %lu)", (unsigned long)DB1.blk.ownanode);
+	CHECK(update_self(20, 0, 999, 574) == FALSE && ntrysave == 0 && DB1.blk.ownanode == 0,
+		"block not in chain: nothing stored");
 }
 
 static void test_updatedblk(void)
@@ -436,6 +473,7 @@ int main(void)
 {
 	test_walk();
 	test_updatedblk();
+	test_self();
 	test_remove();
 
 	if (fails) { printf("  %d check(s) failed\n", fails); return 1; }

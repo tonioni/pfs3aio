@@ -16,7 +16,9 @@
  *    the data cache (NewVolume resizes it later);
  *  - with de_SectorPerBlock <= 1 there is no retry;
  *  - the probe starts with CalculateBlockSize(g,0,0): a block size left over from
- *    an earlier probe (512) must not be used for the first read or the buffers.
+ *    an earlier probe (512) must not be used for the first read or the buffers;
+ *  - MODE_INDEXING outside a PFS\3 rootblock is rejected, and so is a PFS\3
+ *    rootblock without it.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -281,6 +283,22 @@ int main(void)
 	res = probe(2, 0);
 	accepted("rblkcluster 521 (largest allowed)", res, 1);
 	check(nraw == 3 && raw[2].blocks == 521, "the 521 block cluster is read");
+
+	wipe(); put_valid(1024, MODE_HARDDISK | MODE_INDEXING, 1);
+	res = probe(2, 0);
+	rejected("PFS\\1 with MODE_INDEXING", res);
+
+	wipe(); put_boot(1024); put_root(1024, ID_PFS3_DISK, MODE_HARDDISK | MODE_LARGEFILE | MODE_INDEXING, 1, 1024);
+	res = probe(2, 0);
+	accepted("PFS\\3 with MODE_INDEXING", res, 1);
+
+	wipe(); put_boot(1024); put_root(1024, ID_PFS3_DISK, MODE_HARDDISK | MODE_INDEXING, 1, 1024);
+	res = probe(2, 0);
+	accepted("PFS\\3 with MODE_INDEXING, no large files", res, 1);
+
+	wipe(); put_boot(1024); put_root(1024, ID_PFS3_DISK, MODE_HARDDISK | MODE_LARGEFILE, 1, 1024);
+	res = probe(2, 0);
+	rejected("PFS\\3 without MODE_INDEXING", res);
 
 	/* --- the 512-byte retry ------------------------------------------- */
 	wipe(); put_valid(512, MODE_HARDDISK, 2);

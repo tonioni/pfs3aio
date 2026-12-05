@@ -194,6 +194,7 @@ CONST struct muExtOwner NOBODY = {0,0,0};
 /* proto */
 static void SetTimer(int, globaldata *);
 static void HandleTimer(globaldata *);
+static BOOL IxIdleSteps(globaldata *);
 static void CloseTimer(struct timerequest *, BOOL, globaldata *);
 
 #if MULTIUSER
@@ -270,6 +271,7 @@ void SAVEDS EntryPoint (void)
 	struct Message *msg;
 	UBYTE *mountname;
 	ULONG signal, dossig, timesig, notifysig, sleepsig, waitmask;
+	BOOL timers;
 #undef SysBase
 	struct ExecBase *SysBase;
 
@@ -384,6 +386,8 @@ void SAVEDS EntryPoint (void)
 		} else {
 			signal = Wait(waitmask);
 		}
+		/* packets alone are followed by HandleTimer after each one */
+		timers = signal != dossig || g->newvolumepending;
 
 		// Handle this here because dos list could be locked which would
 		// cause deadlock. Process any pending packet(s) and retry.
@@ -414,7 +418,10 @@ void SAVEDS EntryPoint (void)
 		}
 #endif
 
-		HandleTimer(g);
+		/* a disk change or reset that Wait took: no reindex steps first */
+		g->idlesignals = signal & (g->diskchangesignal | g->resethandlersignal);
+		if (timers)
+			HandleTimer(g);
 
 		if (signal & dossig)
 		{
@@ -452,7 +459,8 @@ void SAVEDS EntryPoint (void)
 				}
 	
 				ReturnPacket (pkt, msgport, g);
-				CheckUpdate (RTBF_CHECK_TH, g);
+				if (IsCheckUpdateNeeded(RTBF_CHECK_TH))
+					CheckUpdate (RTBF_CHECK_TH, g);
 				/* A permanently nonempty DOS queue must not starve timer
 				 * replies. Blocks are unlocked and the packet is complete.
 				 */
@@ -546,6 +554,26 @@ static void CloseTimer(struct timerequest *request, BOOL pending, globaldata *g)
 	DeleteIORequest((struct IORequest *)request);
 }
 
+/* Reindex steps of directories that lost their index (IxIdle) while no
+ * packet waits; TRUE if there is more to do at the next tick
+ */
+static BOOL IxIdleSteps(globaldata *g)
+{
+	struct MsgPort *port = g->msgport;
+	int steps;
+
+	for (steps = 0; steps < 16; steps++)
+	{
+		if (port->mp_MsgList.lh_TailPred != (struct Node *)&port->mp_MsgList ||
+			g->newvolumepending || g->idlesignals ||
+			(SetSignal(0, 0) & (g->diskchangesignal | g->resethandlersignal)))
+			return TRUE;
+		if (!IxIdle(g))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* Service both relative timers at packet boundaries. The activity timeout
  * still controls idle writeback and motor-off, but a dirty volume also gets
  * a five-second deadline that no subsequent DOS packet can postpone. Relative
@@ -593,7 +621,7 @@ static void HandleTimer(globaldata *g)
 			g->timeout--;
 			SetTimer(700000, g);
 		}
-		else if (updated)
+		else if (updated || IxIdleSteps(g) || (g->dirty && !g->softprotect))
 			SetTimer(200000, g);
 		else
 		{
