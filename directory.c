@@ -4090,7 +4090,7 @@ struct cdirblock *LoadDirBlock(ULONG blocknr, globaldata * g)
 	if (!(dirblk = (struct cdirblock *)CheckCache(volume->dirblks, HASHM_DIR, blocknr, g)))
 	{
 		// -II- not in cache -> put it in
-		if (!(dirblk = (struct cdirblock *)AllocLRU(g)))
+		if (!(dirblk = (struct cdirblock *)AllocLRURead(g)))
 			return NULL;
 
 		DB(Trace(10, "LoadDirBlock", "loading block %lx from disk\n", blocknr));
@@ -5201,7 +5201,7 @@ static struct cdeldirblock *GetDeldirBlock(ULONG seqnr, globaldata *g)
 	}
 
 	/* alloc cache */
-	if (!(ddblk = (struct cdeldirblock *)AllocLRU(g)))
+	if (!(ddblk = (struct cdeldirblock *)AllocLRURead(g)))
 	{
 		DB(Trace(5,"GetDeldirBlock","ERR: alloclru failed\n"));
 		return NULL;

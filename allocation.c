@@ -1241,7 +1241,7 @@ struct cbitmapblock *GetBitmapBlock(ULONG seqnr, globaldata *g)
 
 	/* get blocknr */
 	if (!(blocknr = indexblock->blk.index[temp>>16]) ||
-		!(bmb = (cbitmapblock_t *)AllocLRU(g)))
+		!(bmb = (cbitmapblock_t *)AllocLRURead(g)))
 		return NULL;
 
 	DB(Trace(10,"GetBitmapBlock", "seqnr = %ld blocknr = %lx\n", seqnr, blocknr));
@@ -1293,7 +1293,7 @@ cindexblock_t *GetBitmapIndex (UWORD nr, globaldata *g)
 	/* not in cache, put it in */
 	if ((nr > (g->supermode ? MAXBITMAPINDEX : MAXSMALLBITMAPINDEX)) ||
 		!(blocknr = volume->rootblk->idx.large.bitmapindex[nr]) ||
-		!(indexblk = (struct cindexblock *)AllocLRU(g)) )
+		!(indexblk = (struct cindexblock *)AllocLRURead(g)) )
 	return NULL;
 
 	DB(Trace(10,"GetBitmapIndex", "seqnr = %ld blocknr = %lx\n", nr, blocknr));

@@ -586,7 +586,7 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 		BOOL upgradeok = TRUE;
 
 		/* kill current deldir */
-		ddblk = (struct cdeldirblock *)AllocLRU(g);
+		ddblk = (struct cdeldirblock *)AllocLRURead(g);
 		if (!ddblk)
 			return FALSE;
 		if (RawRead ((UBYTE*)&ddblk->blk, RESCLUSTER, rootblock->deldir, g) != 0 ||

@@ -1,12 +1,12 @@
-/* LIVE @src lru.c @func EvictLRU @func AllocLRU
+/* LIVE @src lru.c @func EvictLRU @func GetLRU
  *
  * Proof of the AllocLRU/EvictLRU fixes. Lifts the checkout's real EvictLRU and
- * AllocLRU (ResizeLRU, the list primitives and FlushBlock are mocks that
+ * AllocLRU (ResizeLRU, the list primitives and DecoupleBlock are mocks that
  * follow the real contracts) and asserts CORRECT behaviour:
  *
  *  1. A block just handed out by AllocLRU is still unlocked and not linked into
  *     a volume list. A second AllocLRU (pool empty, all other blocks locked)
- *     must not evict it: FlushBlock would MinRemove it through NULL links, and
+ *     must not evict it: DecoupleBlock would MinRemove it through NULL links, and
  *     it would be handed out twice. It must grow the cache instead.
  *  2. Normal eviction of an unlocked, linked block still works.
  *  3. With the cache at MAX_BUFFERS and every block locked (a packet that
@@ -71,7 +71,7 @@ static void mock_addhead(struct ML *l, struct N *n)
 }
 static void mock_remove(struct N *n) { n->prev->next = n->next; n->next->prev = n->prev; }
 
-static void FlushBlock(struct cachedblock *b, globaldata *g)
+static void DecoupleBlock(struct cachedblock *b, globaldata *g)
 {
     if (!b->next) nflushnull++;                          /* real MinRemove would write via NULL */
     memset(b, 0, sizeof(*b));
@@ -104,7 +104,8 @@ static LONG SetLRUSize(globaldata *g, LONG requested, LONG limit)
 #define ResizeLRU(g, r) SetLRUSize((g), (r), MAXB)
 
 #include "gen/EvictLRU.c"                    /* the REAL functions from lru.c */
-#include "gen/AllocLRU.c"
+#include "gen/GetLRU.c"
+#define AllocLRU(g) GetLRU(FALSE, (g))         /* as in lru_protos.h */
 
 static struct lru_cachedblock *mk(globaldata *g, int locked, int linked)
 {

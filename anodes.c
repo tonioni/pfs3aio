@@ -632,7 +632,7 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 	if (ablock)
 		return andata.recent[seqnr & (ANBLK_RECENT - 1)] = ablock;
 
-	if (!(ablock = (struct canodeblock *)AllocLRU(g)))
+	if (!(ablock = (struct canodeblock *)AllocLRURead(g)))
 	{
 		DBERR(ErrorTrace(5,"GetAnodeBlock","ERR: alloclru failed\n"));
 		return NULL;
@@ -784,7 +784,7 @@ struct cindexblock *GetIndexBlock (UWORD nr, globaldata *g)
 	}
 
 	/* allocate space from cache */
-	if (!(indexblk = (struct cindexblock *)AllocLRU(g))) {
+	if (!(indexblk = (struct cindexblock *)AllocLRURead(g))) {
 		DBERR(ErrorTrace(5, "GetIndexBlock", "ERR: AllocLRU. %lu %lu %08lx %lu\n", nr, andata.indexperblock, temp, blocknr));
 		return NULL;
 	}
@@ -922,7 +922,7 @@ struct cindexblock *GetSuperBlock (UWORD nr, globaldata *g)
 	}
 
 	/* allocate space from cache */
-	if (!(superblk = (struct cindexblock *)AllocLRU(g))) {
+	if (!(superblk = (struct cindexblock *)AllocLRURead(g))) {
 		DBERR(ErrorTrace(1, "GetSuperBlock", "ERR: AllocLRU error. %lu %lu\n", nr, blocknr));
 		return NULL;
 	}

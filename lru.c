@@ -143,9 +143,11 @@ BOOL InitLRU (globaldata *g, UWORD reserved_blksize)
 }
 
 /* Pick a cache block that can be released: the least recently used one that
- * is not locked, written out first if dirty. The returned block is flushed
- * and still linked in LRUqueue. Returns NULL if there is none.
+ * is not locked, written out first if dirty. The returned block is decoupled,
+ * not cleared, and still linked in LRUqueue. Returns NULL if there is none.
  */
+static void DecoupleBlock(struct cachedblock *block, globaldata *g);
+
 static struct lru_cachedblock *EvictLRU(globaldata *g)
 {
   struct lru_cachedblock *lrunode;
@@ -188,7 +190,8 @@ static struct lru_cachedblock *EvictLRU(globaldata *g)
 			lrunode->cblk.oldblocknr = 0;
 		}
 
-		FlushBlock(&lrunode->cblk, g);
+		/* the caller clears it */
+		DecoupleBlock(&lrunode->cblk, g);
 		return lrunode;
 	}
 	return NULL;
@@ -299,10 +302,11 @@ void DeallocLRU(globaldata *g)
 
 
 /* Allocate a block from the LRU chain and make
-** it current LRU.
+** it current LRU. Its data is cleared unless fill,
+** for a caller that reads all of it (AllocLRURead).
 ** Returns NULL if none available
 */
-struct cachedblock *AllocLRU (globaldata *g)
+struct cachedblock *GetLRU (BOOL fill, globaldata *g)
 {
   struct lru_cachedblock *lrunode;
   int retries = 0;
@@ -321,7 +325,13 @@ retry:
 	{
 		lrunode = EvictLRU(g);
 		if (lrunode)
+		{
+			if (fill)
+				memset(&lrunode->cblk, 0, sizeof(struct cachedblock));
+			else
+				memset(&lrunode->cblk, 0, sizeof(struct cachedblock) + g->glob_lrudata.reserved_blksize);
 			goto ready;
+		}
 	}
 	else
 	{
@@ -404,10 +414,9 @@ void ResToBeFreed(ULONG blocknr, globaldata *g)
 /* Makes a cached block ready for reuse:
 ** - Remove from queue
 ** - (dirblock) Decouple all references to the block
-** - wipe memory
 ** NOTE: NOT REMOVED FROM LRU!
 */
-void FlushBlock (struct cachedblock *block, globaldata *g)
+static void DecoupleBlock (struct cachedblock *block, globaldata *g)
 {
   lockentry_t *le;
 
@@ -454,7 +463,12 @@ void FlushBlock (struct cachedblock *block, globaldata *g)
 		}
 	}
 
-	/* wipe memory */
+}
+
+/* DecoupleBlock and wipe the memory */
+void FlushBlock (struct cachedblock *block, globaldata *g)
+{
+	DecoupleBlock(block, g);
 	memset(block, 0, sizeof(struct cachedblock) + g->glob_lrudata.reserved_blksize);
 }
 
