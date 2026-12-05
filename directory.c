@@ -1389,6 +1389,14 @@ static UWORD ExAllNameOffset(LONG type)
  *
  * Note: +- 2000 stack needed
  */
+/* copies len characters and a terminating zero */
+static void CopyChars(UBYTE *dst, const UBYTE *src, size_t len)
+{
+	while (len--)
+		*dst++ = *src++;
+	*dst = 0;
+}
+
 static ULONG FillInData(struct ExAllData *buffer, LONG type, UWORD nameoffset, struct direntry *direntry, ULONG spaceleft, SIPTR *error, globaldata *g)
 {
 	UWORD commentoffset = 0;
@@ -1451,8 +1459,7 @@ static ULONG FillInData(struct ExAllData *buffer, LONG type, UWORD nameoffset, s
 
 		case ED_COMMENT:
 			buffer->ed_Comment = (UBYTE *)buffer + commentoffset;
-			strncpy((UBYTE *)buffer + commentoffset, comment + 1, commentlen);
-			*((UBYTE *)buffer + commentoffset + commentlen) = 0x0;
+			CopyChars((UBYTE *)buffer + commentoffset, comment + 1, commentlen);
 
 		case ED_DATE:
 			buffer->ed_Days = direntry->creationday;
@@ -1475,9 +1482,7 @@ static ULONG FillInData(struct ExAllData *buffer, LONG type, UWORD nameoffset, s
 
 		case ED_NAME:
 
-			strncpy((UBYTE *)buffer + nameoffset,
-					(UBYTE *)&direntry->startofname, namelen);
-			*((UBYTE *)buffer + nameoffset + namelen) = 0x0;
+			CopyChars((UBYTE *)buffer + nameoffset, (UBYTE *)&direntry->startofname, namelen);
 
 		default:
 			buffer->ed_Name = (UBYTE *)buffer + nameoffset;
