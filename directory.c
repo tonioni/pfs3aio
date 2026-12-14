@@ -643,7 +643,7 @@ BOOL GetParent(union objectinfo *childfi, union objectinfo *parentfi, SIPTR *err
 	struct direntry *de;
 	ULONG anodeoffset = 0;
 	ULONG childanodenr, parentanodenr;
-	BOOL eod = FALSE, eob = FALSE, found = FALSE;
+	BOOL eod = FALSE, found = FALSE;
 
 	// -I- Find anode of parent
 	if (!childfi || IsVolume(*childfi))     // child is rootdir
@@ -691,16 +691,11 @@ BOOL GetParent(union objectinfo *childfi, union objectinfo *parentfi, SIPTR *err
 		dirblock = LoadDirBlock(anode.blocknr + anodeoffset, g);
 		if (dirblock)
 		{
+			/* the end mark can hold the anode of an entry that moved */
 			de = FIRSTENTRY(dirblock);
-			eob = 0;
-
-			while (!found && !eob)
-			{
-				found = (de->anode == childanodenr);
-				eob = (de->next == 0);
-				if (!found && !eob)
-					de = NEXTENTRY(de);
-			}
+			while (de->next && de->anode != childanodenr)
+				de = NEXTENTRY(de);
+			found = de->next != 0;
 
 			if (!found)
 				eod = !NextBlock(&anode, &anodeoffset, &walk, g);
