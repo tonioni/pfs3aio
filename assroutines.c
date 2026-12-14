@@ -23,10 +23,16 @@ const LONG __READONLY__ __abox__ __USED__ = 1;
 */
 ULONG divide(ULONG d0, UWORD d1)
 {
+#if defined(__GNUC__) && defined(__m68k__)
+	/* divu leaves d0 as it was on overflow */
+	__asm__ ("divu.w %1,%0" : "+d" (d0) : "dm" (d1) : "cc");
+	return d0;
+#else
 	ULONG q = d0 / d1;
 	/* NOTE: I doubt anything depends on this, but lets simulate 68k divu overflow anyway - Piru */
 	if (q > 65535UL) return d0;
 	return ((d0 % d1) << 16) | q;
+#endif
 }
 
 /*

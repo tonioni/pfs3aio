@@ -399,7 +399,8 @@ UBYTE *GetFullPath(union objectinfo *basispath, STRPTR filename,
 	while (!eop)
 	{
 		pathpart = filename;
-		index = strcspn(filename, "/:");
+		for (index = 0; filename[index] && filename[index] != '/' && filename[index] != ':'; index++)
+			;
 		parttype = filename[index];
 		filename[index] = 0x0;
 
@@ -1388,6 +1389,14 @@ static UWORD ExAllNameOffset(LONG type)
  *
  * Note: +- 2000 stack needed
  */
+/* copies len characters and a terminating zero */
+static void CopyChars(UBYTE *dst, const UBYTE *src, size_t len)
+{
+	while (len--)
+		*dst++ = *src++;
+	*dst = 0;
+}
+
 static ULONG FillInData(struct ExAllData *buffer, LONG type, UWORD nameoffset, struct direntry *direntry, ULONG spaceleft, SIPTR *error, globaldata *g)
 {
 	UWORD commentoffset = 0;
@@ -1450,8 +1459,7 @@ static ULONG FillInData(struct ExAllData *buffer, LONG type, UWORD nameoffset, s
 
 		case ED_COMMENT:
 			buffer->ed_Comment = (UBYTE *)buffer + commentoffset;
-			strncpy((UBYTE *)buffer + commentoffset, comment + 1, commentlen);
-			*((UBYTE *)buffer + commentoffset + commentlen) = 0x0;
+			CopyChars((UBYTE *)buffer + commentoffset, comment + 1, commentlen);
 
 		case ED_DATE:
 			buffer->ed_Days = direntry->creationday;
@@ -1474,9 +1482,7 @@ static ULONG FillInData(struct ExAllData *buffer, LONG type, UWORD nameoffset, s
 
 		case ED_NAME:
 
-			strncpy((UBYTE *)buffer + nameoffset,
-					(UBYTE *)&direntry->startofname, namelen);
-			*((UBYTE *)buffer + nameoffset + namelen) = 0x0;
+			CopyChars((UBYTE *)buffer + nameoffset, (UBYTE *)&direntry->startofname, namelen);
 
 		default:
 			buffer->ed_Name = (UBYTE *)buffer + nameoffset;
@@ -4089,7 +4095,7 @@ struct cdirblock *LoadDirBlock(ULONG blocknr, globaldata * g)
 	if (!(dirblk = (struct cdirblock *)CheckCache(volume->dirblks, HASHM_DIR, blocknr, g)))
 	{
 		// -II- not in cache -> put it in
-		if (!(dirblk = (struct cdirblock *)AllocLRU(g)))
+		if (!(dirblk = (struct cdirblock *)AllocLRURead(g)))
 			return NULL;
 
 		DB(Trace(10, "LoadDirBlock", "loading block %lx from disk\n", blocknr));
@@ -4351,7 +4357,13 @@ void GetExtraFields(struct direntry *direntry, struct extrafields *extrafields)
 	UWORD *limit;
 	UWORD flags, i, minoffset;
 
-	memset(extra, 0, sizeof(*extra));
+	/* field by field, which every compiler stores inline */
+	extrafields->link = 0;
+	extrafields->uid = extrafields->gid = 0;
+	extrafields->prot = 0;
+	extrafields->virtualsize = 0;
+	extrafields->rollpointer = 0;
+	extrafields->fsizex = 0;
 	if ((direntry->next & 1) != 0 ||
 		direntry->next < sizeof(struct direntry) ||
 		offsetof(struct direntry, startofname) + direntry->nlength >= direntry->next)
@@ -4375,7 +4387,8 @@ void GetExtraFields(struct direntry *direntry, struct extrafields *extrafields)
 		{
 			if (fields - 1 < limit)
 			{
-				memset(extra, 0, sizeof(*extra));
+				for (i = 0; i < sizeof(extra->w) / 2; i++)
+					extra->w[i] = 0;
 				break;
 			}
 			extra->w[i] = *(--fields);
@@ -5193,7 +5206,7 @@ static struct cdeldirblock *GetDeldirBlock(ULONG seqnr, globaldata *g)
 	}
 
 	/* alloc cache */
-	if (!(ddblk = (struct cdeldirblock *)AllocLRU(g)))
+	if (!(ddblk = (struct cdeldirblock *)AllocLRURead(g)))
 	{
 		DB(Trace(5,"GetDeldirBlock","ERR: alloclru failed\n"));
 		return NULL;

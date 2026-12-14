@@ -731,10 +731,7 @@ static BOOL CommitRoot (globaldata *g)
  */
 void CheckUpdate (ULONG rtbf_threshold, globaldata *g)
 {
-	if (g->currentvolume &&
-	   ((alloc_data.rtbf_index > rtbf_threshold) ||
-	    (alloc_data.tobefreed_index > TBF_THRESHOLD) ||
-		(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed)))
+	if (IsCheckUpdateNeeded(rtbf_threshold))
 	{
 		UpdateDisk (g);
 

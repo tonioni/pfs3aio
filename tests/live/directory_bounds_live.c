@@ -55,6 +55,7 @@ static struct cdirblock *AllocLRU(globaldata *g)
     ++allocations;
     return calloc(1, offsetof(struct cdirblock, blk) + g->blocksize);
 }
+#define AllocLRURead AllocLRU
 #define FreeLRU(b) (++frees, free(b))
 static int RawRead(UBYTE *data, int count, ULONG block, globaldata *g)
 {

@@ -295,6 +295,7 @@ int stcu_d(char *out, unsigned int val);
 
 /* Cache hashing table mask values for dir and anode */
 #define HASHM_DIR 0x1f
+#define ANBLK_RECENT 8	/* a power of two */
 #define HASHM_ANODE 0x7
 
 
@@ -388,6 +389,13 @@ struct rolloverinfo
 	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
 	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed))         \
 
+/* checks if CheckUpdate has to update the disk */
+#define IsCheckUpdateNeeded(rtbf_threshold)                         \
+	(g->currentvolume &&                                            \
+	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
+	(alloc_data.tobefreed_index > TBF_THRESHOLD) ||                 \
+	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed)))
+
 /* keep or free anodes when freeing blocks */
 enum freeblocktype {keepanodes, freeanodes};
 
@@ -432,6 +440,7 @@ struct anode_data_s
   ULONG *anblkbitmap;       /* anodeblock full-flag bitmap */
   ULONG anblkbitmapsize;    /* size of anblkbitmap */
   ULONG maxanseqnr;         /* current maximum anodeblock seqnr */
+  struct canodeblock *recent[ANBLK_RECENT]; /* anode blocks found last, by seqnr */
 };
 
 
@@ -467,6 +476,7 @@ struct lru_data_s
 	ULONG poolsize;
 	struct lru_cachedblock **LRUarray;
 	UWORD reserved_blksize;
+	UBYTE resshift;             /* log2 of a reserved block in device blocks */
 };
 
 
@@ -801,11 +811,13 @@ struct idlehandle
 #define ReHash(blk, list, mask)                         \
 {                                                       \
 	MinRemove(blk);                                     \
-	MinAddHead(&list[(blk->blocknr/2)&mask], blk);      \
+	MinAddHead(&list[HASHKEY(blk->blocknr)&mask], blk); \
 }
 
 #define Hash(blk, list, mask)                           \
-	MinAddHead(&list[(blk->blocknr/2)&mask], blk)
+	MinAddHead(&list[HASHKEY(blk->blocknr)&mask], blk)
+/* the number of a reserved block counted in reserved blocks, as hash key */
+#define HASHKEY(blocknr) ((blocknr) >> g->glob_lrudata.resshift)
 
 
 /*****************************************************************************/

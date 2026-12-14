@@ -280,7 +280,7 @@ BOOL AllocateBlocks (ULONG anodenr, ULONG size, globaldata *g)
 BOOL AllocateBlocksAC (struct anodechain *achain, ULONG size, struct fileinfo *ref, globaldata *g)
 {
   ULONG nr, field, i, j, blocknr, base, blocksdone = 0;
-  ULONG extra;
+  ULONG extra, run, mask, limit;
   ULONG scanned = 0;
   FSIZE oldfilesize = 0;
   ULONG bmseqnr;
@@ -486,26 +486,41 @@ BOOL AllocateBlocksAC (struct anodechain *achain, ULONG size, struct fileinfo *r
 								chnode->an.next = 0;
 							}
 
-							bitmap->blk.bitmap[bmoffset] &= ~j;   /* remove block from freelist */
-							chnode->an.clustersize++;  	   /* to file  	  	  */
+							/* take the free bits that follow as one run */
+							run = 1;
+							mask = j;
+							if (size > 1 && (field & (j >> 1)))
+							{
+								limit = vol->numblocks - blocknr;
+								if (limit > size)
+									limit = size;
+								for (j >>= 1; run < limit && (field & j); j >>= 1, run++)
+									mask |= j;
+								j = mask & -mask;
+								i += run - 1;
+							}
+
+							bitmap->blk.bitmap[bmoffset] &= ~mask;   /* remove blocks from freelist */
+							chnode->an.clustersize += run;  	   /* to file  	  	  */
 							/* skip the call when already dirty (the common case) */
 							if (!bitmap->changeflag || bitmap->changeflag == CBLK_DIRTY_PENDING)
 								MakeBlockDirty ((struct cachedblock *)bitmap, g);
 
 							/* update counters */
-							alloc_data.clean_blocksfree--;
-							alloc_data.alloc_available--;
-							blocksdone++;
+							alloc_data.clean_blocksfree -= run;
+							alloc_data.alloc_available -= run;
+							blocksdone += run;
 							scanned = 0;
 
 							/* update reference */
 							if (ref)
 							{
 								/* the high part of the size changes only on a carry */
-								ULONG fsize = ref->direntry->fsize + BLOCKSIZE;
+								ULONG add = run << BLOCKSHIFT;
+								ULONG fsize = ref->direntry->fsize + add;
 
-								if (fsize < BLOCKSIZE)
-									SetDEFileSize(ref->direntry, GetDEFileSize(ref->direntry, g) + BLOCKSIZE, g);
+								if (fsize < add)
+									SetDEFileSize(ref->direntry, GetDEFileSize(ref->direntry, g) + add, g);
 								else
 									ref->direntry->fsize = fsize;
 								if (IsUpdateNeeded(RTBF_POSTPONED_TH))
@@ -528,7 +543,7 @@ BOOL AllocateBlocksAC (struct anodechain *achain, ULONG size, struct fileinfo *r
 							}
 
 
-							if (!--size)
+							if (!(size -= run))
 								goto alloc_end;
 						}
 					}
@@ -1226,7 +1241,7 @@ struct cbitmapblock *GetBitmapBlock(ULONG seqnr, globaldata *g)
 
 	/* get blocknr */
 	if (!(blocknr = indexblock->blk.index[temp>>16]) ||
-		!(bmb = (cbitmapblock_t *)AllocLRU(g)))
+		!(bmb = (cbitmapblock_t *)AllocLRURead(g)))
 		return NULL;
 
 	DB(Trace(10,"GetBitmapBlock", "seqnr = %ld blocknr = %lx\n", seqnr, blocknr));
@@ -1278,7 +1293,7 @@ cindexblock_t *GetBitmapIndex (UWORD nr, globaldata *g)
 	/* not in cache, put it in */
 	if ((nr > (g->supermode ? MAXBITMAPINDEX : MAXSMALLBITMAPINDEX)) ||
 		!(blocknr = volume->rootblk->idx.large.bitmapindex[nr]) ||
-		!(indexblk = (struct cindexblock *)AllocLRU(g)) )
+		!(indexblk = (struct cindexblock *)AllocLRURead(g)) )
 	return NULL;
 
 	DB(Trace(10,"GetBitmapIndex", "seqnr = %ld blocknr = %lx\n", nr, blocknr));

@@ -1,4 +1,4 @@
-/* LIVE @src directory.c @func SearchInDir @func SearchInDeldir @func EntryFileSize @func FileSize32 @func ExAllNameOffset @func FillInData @func ExamineAll
+/* LIVE @src directory.c @func SearchInDir @func SearchInDeldir @func EntryFileSize @func FileSize32 @func ExAllNameOffset @func CopyChars @func FillInData @func ExamineAll
  *
  * Lifts the checkout's real SearchInDir, SearchInDeldir, FillInData and
  * ExamineAll.
@@ -245,6 +245,7 @@ static BOOL MatchPatternNoCase(STRPTR p, STRPTR s) { (void)p; (void)s; return TR
 #include "gen/EntryFileSize.c"
 #include "gen/FileSize32.c"
 #include "gen/ExAllNameOffset.c"
+#include "gen/CopyChars.c"
 #include "gen/FillInData.c"
 #include "gen/ExamineAll.c"
 

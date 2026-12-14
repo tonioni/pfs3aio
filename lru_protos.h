@@ -13,7 +13,11 @@ BOOL InitLRU(globaldata *, UWORD);
 LONG ResizeLRU(globaldata *, LONG);
 void DeallocLRU(globaldata *);
 
-struct cachedblock * AllocLRU(globaldata * );
+struct cachedblock * GetLRU(BOOL, globaldata * );
+/* a cleared block */
+#define AllocLRU(g) GetLRU(FALSE, (g))
+/* a block with a cleared header for a caller that reads all of its data */
+#define AllocLRURead(g) GetLRU(TRUE, (g))
 
 void FlushBlock(struct cachedblock * , globaldata * );
 
