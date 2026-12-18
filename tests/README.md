@@ -281,18 +281,18 @@ uv run tests/hardlink.py --pds
 
 ```sh
 make all-variants pfsdoctor tools
-podman run --rm -v "$PWD:/src" -w /src docker.io/pulchart/amiga-fsuae-aros:latest \
+podman run --rm -v "$PWD:/src" -w /src docker.io/pulchart/amiga-winuae-aros:latest \
     python3 tests/pfsdoctor_damage.py --handler pfs3aio --doctor pfsdoctor/pfsdoctor [--scenario NAME]
-podman run --rm -v "$PWD:/src" -w /src docker.io/pulchart/amiga-fsuae-aros:latest \
+podman run --rm -v "$PWD:/src" -w /src docker.io/pulchart/amiga-winuae-aros:latest \
     python3 tests/pfsdoctor_damage.py --handler pfs3aio-largefile --doctor pfsdoctor/pfsdoctor \
     --largefile tools/setlargefile
 ```
 
 ### Environment
 
-An amiga-fsuae OS image boots in FS-UAE the system in `AMIGA_SYSTEM` with the ROM in `AMIGA_KICKSTART` and `AMIGA_KICKSTART_EXT`. The handler is in the RDB of the test disk. With `--largefile` the partition has 4096 byte blocks, so the volume is PFS\2 in supermode, and `setlargefile` turns on its large file mode.
+An amiga-winuae OS image boots in WinUAE the system in `AMIGA_SYSTEM` with the ROM in `AMIGA_KICKSTART` and `AMIGA_KICKSTART_EXT`. The handler is in the RDB of the test disk. With `--largefile` the partition has 4096 byte blocks, so the volume is PFS\2 in supermode, and `setlargefile` turns on its large file mode.
 
-The AROS runs depend on the ata.device fix in [AROS#2350](https://github.com/aros-development-team/AROS/pull/2350), which `amiga-fsuae-aros` carries.
+The AROS runs depend on the ata.device fix in [AROS#2350](https://github.com/aros-development-team/AROS/pull/2350), which `amiga-winuae-aros` has.
 
 ### Run
 
@@ -313,7 +313,7 @@ A scenario passes when:
 | scenario | damage | also checked |
 |---|---|---|
 | `clean` | none | neither `CHECK` nor `REPAIR` reports anything |
-| `powercut` | FS-UAE killed after a copy and its update, so the writes it holds are lost | nothing needs repair; a handler that writes the root twice per update leaves reserved blocks allocated (#47) |
+| `powercut` | the emulator killed after a copy and its update | nothing needs repair |
 | `reserved-leak`, `reserved-unallocated` | a free reserved block marked used, a dirblock marked free | |
 | `data-leak`, `data-unallocated` | a free data block marked used, a block of a file marked free | |
 | `bootblock-id`, `volume-name` | disk type of the bootblock cleared, volume name emptied | |

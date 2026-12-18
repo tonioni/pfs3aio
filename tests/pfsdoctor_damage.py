@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""pfsdoctor on damaged PFS3 volumes in FS-UAE.
+"""pfsdoctor on damaged PFS3 volumes in WinUAE.
 
     python3 tests/pfsdoctor_damage.py --handler pfs3aio --doctor pfsdoctor/pfsdoctor [--scenario NAME ...]
     python3 tests/pfsdoctor_damage.py --handler pfs3aio-largefile --doctor pfsdoctor/pfsdoctor \
         --largefile tools/setlargefile
 
-Runs in an amiga-fsuae OS image: AMIGA_SYSTEM is the system directory it
+Runs in an amiga-winuae OS image: AMIGA_SYSTEM is the system directory it
 boots, AMIGA_KICKSTART the ROM and AMIGA_KICKSTART_EXT its second half, if
 any. The first boot formats a volume with the handler from the RDB, fills it
 and checks it. Each scenario damages a copy of that volume, then one boot runs
@@ -22,7 +22,6 @@ import argparse
 import hashlib
 import os
 import queue
-import re
 import shutil
 import signal
 import struct
@@ -422,7 +421,7 @@ def poke(path, off, data):
 # error: in the first CHECK; fixed: in REPAIR; same: a value of the image
 # that REPAIR has to bring back to the one of the undamaged volume;
 # largefile: only on a large file volume, the others never see fsizex;
-# powercut: FS-UAE is killed right after a copy instead, as at a power cut,
+# powercut: the emulator is killed right after a copy instead, as at a power cut,
 # and nothing may need repair.
 SCENARIOS = [
     {"name": "clean"},
@@ -562,16 +561,16 @@ class Machine:
         if not self.sys.exists():
             shutil.copytree(os.environ["AMIGA_SYSTEM"], self.sys, symlinks=True)
             subprocess.run(["chmod", "-R", "u+w", str(self.sys)], check=True)
-        self.rom = ["kickstart_file = {}".format(os.environ["AMIGA_KICKSTART"])]
+        self.rom = ["kickstart_rom_file={}".format(os.environ["AMIGA_KICKSTART"])]
         if os.environ.get("AMIGA_KICKSTART_EXT"):
             self.rom.append(
-                "kickstart_ext_file = {}".format(os.environ["AMIGA_KICKSTART_EXT"])
+                "kickstart_ext_rom_file={}".format(os.environ["AMIGA_KICKSTART_EXT"])
             )
 
     def boot(self, name, hdf, script, kill=False, requester=False):
         """Boots the system with hdf on ide0, runs script and returns OUT:.
-        FS-UAE gets SIGTERM and writes what it holds; with kill SIGKILL, which
-        loses those writes, as at a power cut. With requester a requester is
+        The emulator gets SIGTERM, with kill SIGKILL, as at a power cut. With
+        requester a requester is
         expected: when OUT: does not change for a while it gets left Amiga V.
         A boot that stops before its Startup-Sequence, as the emulator on a
         busy host at times does, runs once more."""
@@ -594,33 +593,47 @@ class Machine:
             + script
             + 'Echo "DONE" >OUT:done\n'
         )
-        cfg = d / "run.fs-uae"
+        cfg = d / "run.uae"
+        # a 68040 at full speed, neither cycle-exact nor tied to real time
         cfg.write_text(
             "\n".join(
                 [
-                    "[fs-uae]",
-                    "amiga_model = A1200",
-                    "cpu = 68040-NOMMU",
-                    "chip_memory = 2048",
-                    "fast_memory = 8192",
+                    "use_gui=no",
+                    "chipset=aga",
+                    "chipset_compatible=A1200",
+                    "cpu_model=68040",
+                    "fpu_model=68040",
+                    "cpu_24bit_addressing=false",
+                    "cpu_compatible=false",
+                    "cycle_exact=false",
+                    "cpu_speed=max",
+                    "warp=true",
+                    "chipmem_size=4",
+                    "fastmem_size=8",
                     *self.rom,
-                    f"hard_drive_0 = {out}",
-                    "hard_drive_0_label = OUT",
-                    "hard_drive_0_priority = -128",
-                    f"hard_drive_1 = {hdf}",
-                    "hard_drive_1_type = rdb",
-                    "hard_drive_1_controller = ide0",
-                    f"hard_drive_2 = {self.sys}",
-                    "hard_drive_2_label = Boot",
-                    "hard_drive_2_priority = 10",
-                    "joystick_port_1 = none",
-                    "uae_cpu_speed = max",
-                    f"base_dir = {d}",
+                    "nr_floppies=0",
+                    "floppy0type=-1",
+                    "joyport1=none",
+                    f"filesystem2=rw,OUT:OUT:{out},-128",
+                    f"hardfile2=rw,DH1:{hdf},0,0,0,512,0,,ide0",
+                    f"filesystem2=rw,Boot:Boot:{self.sys},10",
                     "",
                 ]
             )
         )
-        with open(d / "fsuae.log", "wb") as log:
+        for sub in ("home", "xdg"):
+            (d / sub).mkdir()
+        # HOME and WINUAE_INI keep the settings of the user out
+        env = dict(
+            os.environ,
+            HOME=str(d / "home"),
+            WINUAE_INI=str(d / "home/winuae.ini"),
+            XDG_RUNTIME_DIR=str(d / "xdg"),
+            SDL_VIDEODRIVER="x11",
+            SDL_AUDIODRIVER="dummy",
+        )
+        env.pop("WAYLAND_DISPLAY", None)
+        with open(d / "winuae.log", "wb") as log:
             p = subprocess.Popen(
                 [
                     "xvfb-run",
@@ -628,9 +641,11 @@ class Machine:
                     str(next(self.displays)),
                     "-f",
                     str(d / "xauth"),
-                    "fs-uae",
+                    "winuae",
+                    "-f",
                     str(cfg),
                 ],
+                env=env,
                 stdout=log,
                 stderr=log,
                 start_new_session=True,
@@ -657,7 +672,7 @@ class Machine:
         took = time.time() - t0
         if not (out / "done").exists():
             self.screenshot(d, out / "screen.png")
-        self.stop(p, cfg, signal.SIGKILL if kill else signal.SIGTERM)
+        self.stop(p, signal.SIGKILL if kill else signal.SIGTERM)
         if not (out / "done").exists():
             log = text(out / "log.txt").split()
             where = (
@@ -672,7 +687,7 @@ class Machine:
 
     @staticmethod
     def x11(d):
-        """Environment for an X client on the display FS-UAE of boot d runs on."""
+        """Environment for an X client on the display the emulator of boot d runs on."""
         auth = subprocess.run(
             ["xauth", "-f", str(d / "xauth"), "list"],
             capture_output=True,
@@ -695,20 +710,30 @@ class Machine:
             print(f"{d.name}: no screenshot, {e}", flush=True)
 
     @staticmethod
-    def stop(p, cfg, sig):
-        pat = f"^fs-uae {re.escape(str(cfg))}$"
-        for pid in subprocess.run(
-            ["pgrep", "-f", pat], capture_output=True, text=True, check=False
-        ).stdout.split():
-            os.kill(int(pid), sig)
+    def emulators(pgid):
+        """Live WinUAE processes in the process group of xvfb-run."""
+        pids = []
+        for d in Path("/proc").iterdir():
+            try:
+                stat = (d / "stat").read_text()
+            except OSError:
+                continue
+            name = stat[stat.index("(") + 1 : stat.rindex(")")]
+            f = stat[stat.rindex(")") + 2 :].split()
+            if name == "winuae" and f[0] != "Z" and int(f[2]) == pgid:
+                pids.append(int(d.name))
+        return pids
+
+    @staticmethod
+    def stop(p, sig):
+        """The emulator first, so it exits before Xvfb goes."""
+        for pid in Machine.emulators(p.pid):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
         t0 = time.time()
-        while (
-            subprocess.run(
-                ["pgrep", "-f", pat], capture_output=True, check=False
-            ).returncode
-            == 0
-            and time.time() - t0 < 30
-        ):
+        while Machine.emulators(p.pid) and time.time() - t0 < 30:
             time.sleep(0.5)
         try:
             os.killpg(p.pid, signal.SIGKILL)
@@ -844,7 +869,7 @@ def main():
 
     for var in ("AMIGA_SYSTEM", "AMIGA_KICKSTART"):
         if not os.environ.get(var):
-            sys.exit(f"{var} is not set, run in an amiga-fsuae OS image")
+            sys.exit(f"{var} is not set, run in an amiga-winuae OS image")
     scenarios = [sc for sc in SCENARIOS if a.largefile or not sc.get("largefile")]
     names = [sc["name"] for sc in scenarios]
     for n in a.scenario or []:
