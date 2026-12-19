@@ -128,7 +128,7 @@ jobs:
     name: pfsdoctor on damaged ${{ matrix.variant }} volumes under ${{ matrix.os }}
     needs: [build, pfsdoctor, tools]
     runs-on: ubuntu-latest
-    container: docker.io/pulchart/amiga-fsuae-${{ matrix.os }}:latest
+    container: docker.io/pulchart/amiga-winuae-${{ matrix.os }}:latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -177,7 +177,7 @@ jobs:
           path: |
             build/tests/pfsdoctor/*/*/out/*.txt
             build/tests/pfsdoctor/*/*/out/screen.png
-            build/tests/pfsdoctor/*/*/fsuae.log
+            build/tests/pfsdoctor/*/*/winuae.log
 
   package:
     name: Package both build variants
