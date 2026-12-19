@@ -15,6 +15,7 @@ on:
       - tests/directorychains.py
       - tests/deldirloss.py
       - tests/pfsformat.py
+      - tests/indexing.py
       - tests/pfs3img.py
       - tests/fi.py
       - tests/requirements.txt
@@ -37,7 +38,7 @@ jobs:
       - name: Mark checkout as safe
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Build both variants
+      - name: Build the variants
         run: make -j2 all-variants
 
       - name: Upload handlers
@@ -89,6 +90,12 @@ jobs:
           - name: Deleted file in the deldir through Direct SCSI under AmiFUSE
             timeout: 10
             test: tests/deldirloss.py --driver pfs3aio --pds
+          - name: Indexed directories (PFS\3) under AmiFUSE
+            timeout: 20
+            test: tests/indexing.py --driver pfs3aio-largefile --other pfs3aio
+          - name: Indexed directories (PFS\3), 4096 byte blocks under AmiFUSE
+            timeout: 45
+            test: tests/indexing.py --driver pfs3aio-largefile --other pfs3aio --blocksize 4096
     steps:
       - uses: actions/checkout@v7
         with:

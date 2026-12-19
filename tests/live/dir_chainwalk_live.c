@@ -80,6 +80,7 @@ static ULONG AllocAnode(ULONG c, globaldata *g) { (void)c; (void)g; return 0; }
 static BOOL FreeAnode(ULONG nr, globaldata *g) { (void)nr; (void)g; return TRUE; }
 static BOOL SaveAnode(struct canode *a, ULONG nr, globaldata *g) { (void)a; (void)nr; (void)g; return TRUE; }
 static struct cdirblock *MakeDirBlock(ULONG b, ULONG a, ULONG r, ULONG p, globaldata *g) { (void)b; (void)a; (void)r; (void)p; (void)g; return NULL; }
+static struct cdirblock *InsertDirBlock(struct canode *a, ULONG c, ULONG d, ULONG p, globaldata *g) { (void)a; (void)c; (void)d; (void)p; (void)g; return NULL; }
 
 #include "gen/GetNextAnode.c"
 #include "gen/IsDelfileValid.c"

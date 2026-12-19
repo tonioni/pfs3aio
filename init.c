@@ -735,6 +735,7 @@ void InitModules (struct volumedata *volume, BOOL formatting, globaldata *g)
 	if (g->fnsize < 30) g->fnsize = 32;
 	else if (g->fnsize >= FNSIZE) g->fnsize = FNSIZE - 1;
 	g->largefile = (rootblock->options & MODE_LARGEFILE) && g->dirextension && LARGE_FILE_SIZE;
+	g->indexing = (rootblock->options & MODE_INDEXING) != 0;
 
 	InitAnodes (volume, formatting, g);
 	if (g->harddiskmode && !andata.anblkbitmap)

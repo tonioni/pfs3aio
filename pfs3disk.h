@@ -135,11 +135,23 @@ typedef struct dirblock
     UWORD id;               /* 'DB'                             */
     UWORD not_used;
     ULONG datestamp;
-    UWORD not_used_2[2];
+    ULONG ownanode;         /* own anode (see UpdateDBLK); first block: 0, or the index (MODE_INDEXING) */
     ULONG anodenr;          /* anodenr belonging to this directory (points to FIRST block of dir) */
     ULONG parent;           /* parent                           */
     UBYTE entries[0];       /* entries                          */
 } dirblock_t;
+
+/* entries of an indexed directory's index and root blocks (MODE_INDEXING) */
+struct ixnode
+{
+    UWORD zero;             /* empty first direntry             */
+    UWORD count;            /* items                            */
+    struct ixitem
+    {
+        ULONG key;          /* lowest name hash the block takes */
+        ULONG anodenr;      /* anode of a leaf or index block   */
+    } item[0];
+};
 
 struct direntry
 {
@@ -231,6 +243,7 @@ typedef struct rootblockextension
 	UWORD not_used_3;
 	ULONG deldir[32];			/* 32 deldir blocks					*/
 	ULONG dosenvec[17];			/* DosEnvec when formatted          */
+	ULONG index_epoch;			/* MODE_INDEXING: rootblock datestamp when switched on; older index and root blocks are not valid */
 } extensionblock_t;
 
 #if defined(__GNUC__) || defined(__VBCC__)
@@ -248,6 +261,7 @@ typedef struct rootblockextension
 #define ID_MUPFS_DISK	(0x6d755046L)	/*	'muPF'	*/
 #define ID_AFS_DISK		(0x41465301L)	/*	'AFS\1' */
 #define ID_PFS2_DISK	(0x50465302L)	/*	'PFS\2'	*/
+#define ID_PFS3_DISK	(0x50465303L)	/*	'PFS\3': indexed directories */
 #define ID_AFS_USER_TEST (0x41465355L)	/*	'AFSU'	*/
 
 /* block id's		*/
@@ -282,6 +296,26 @@ typedef struct rootblockextension
 #define MODE_LARGEFILE 2048
 // Geometry when formatted. "Superfloppy" removable support.
 #define MODE_STORED_GEOM 4096
+// Indexed directories, see IXT_* (PFS\3 only)
+#define MODE_INDEXING 8192
+
+/* indexed directories (MODE_INDEXING)
+ * A B+tree on the hash of the names: the first block of a directory keeps
+ * any entries and the anode of the index in ownanode. The index is an index
+ * block (tag IXT_INDEX), or a root block (IXT_ROOT) over index blocks, whose
+ * items are sorted by key; an item takes the hashes from its key to the key
+ * of the next one, the first item every lower one too. The items of an index
+ * block name leaves: dirblocks with tag IXT_LEAF whose entries are sorted by
+ * hash. A directory without an index has blocks with tag 0 only.
+ */
+#define IXT_INDEX 0xffff
+#define IXT_ROOT 0xfffe
+#define IXT_LEAF 0xfffd
+#define IXT_META(t) ((t) >= IXT_ROOT)
+#define IX_INDEX(b) ((b)->ownanode)
+/* an index or root block: its tag, and no entries (another handler may have
+ * written any tag) */
+#define IX_ISMETA(b) (IXT_META((b)->not_used) && !*(UWORD *)(b)->entries)
 
 #define DELENTRY_SEP '@'
 #define ST_ROLLOVERFILE -16
