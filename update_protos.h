@@ -6,6 +6,8 @@ BOOL UpdateDisk(globaldata * );
 
 BOOL MakeBlockDirty(struct cachedblock * , globaldata * );
 WORD FreeEmptyDBlk(struct cachedblock *, globaldata *);
+WORD FreeDirBlock(struct cachedblock *, ULONG *, globaldata *);
+WORD FreeDBlkOfAnode(struct cachedblock *, struct canode *, ULONG, globaldata *);
 
 
 void CheckUpdate (ULONG rtbf_threshold, globaldata *);

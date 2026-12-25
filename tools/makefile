@@ -5,7 +5,7 @@ LIBS=-lamiga -lgcc -lnix13 -lnix -s
 
 CFLAGS=-Os -fbbb=+ -m68000 -noixemul -fomit-frame-pointer -mregparm=3 -msmall-code -s
 
-TOOLS = setdeldir setfnsize setlargefile
+TOOLS = setdeldir setfnsize setlargefile setindexing
 
 # pfsformat writes the partition for a full format through pfsdoctor's device layer
 PFSFORMAT_OBJS = pfsformat.o fullformat.o pfsdoctor-device.o

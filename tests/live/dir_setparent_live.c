@@ -10,6 +10,9 @@
  *    middle or the first block of a later anode, and the NEXT anode not being
  *    readable (NextBlock then fails and leaves anode.blocknr == ~0) all end in
  *    FALSE. A GetAnode failure must not even try to read block ~0.
+ *  - on an indexed volume, an index of the first block that is not usable is
+ *    dropped before the blocks are written, a usable one is kept, and a read
+ *    error of the index ends in FALSE.
  *
  * RenameAndMove:
  *  - a real directory moved to another parent: all its dirblocks get the new
@@ -77,7 +80,10 @@ struct rootblock { ULONG reserved_blksize; };
 struct volumedata { int metadata_error; };
 typedef struct globaldata {
 	struct volumedata *currentvolume; struct rootblock *rootblock; int fnsize; int dirextension;
+	int indexing;
 } globaldata;
+#define LOCK(b)
+#define IX_INDEX(b) (*(ULONG *)(b)->not_used_2)
 
 /* macros copied from struct.h / blocks.h */
 #define COMMENT(de) ((UBYTE*)(&((de)->startofname) + (de)->nlength))
@@ -139,6 +145,22 @@ static BOOL MakeBlockDirty(struct cachedblock *b, globaldata *g)
 {
 	(void)g;
 	dirty[((struct cdirblock *)b)->blocknr]++;
+	return TRUE;
+}
+
+/* the index of a first block: usable or not, or unreadable */
+static int usable, ixioerr, drops;
+static BOOL IxUsable(struct cdirblock *head, BOOL *ioerr, globaldata *g)
+{
+	(void)head; (void)g;
+	*ioerr = ixioerr;
+	return usable;
+}
+static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
+{
+	(void)diranodenr; (void)g;
+	IX_INDEX(&head->blk) = 0;
+	drops++;
 	return TRUE;
 }
 
@@ -218,6 +240,7 @@ static void PFSDoNotify(struct fileinfo *fi, BOOL c, globaldata *g) { (void)fi; 
 static void reset(void)
 {
 	int i, n;
+	usable = ixioerr = drops = 0;
 	memset(tab, 0, sizeof(tab)); memset(bad, 0, sizeof(bad)); memset(dirty, 0, sizeof(dirty));
 	memset(pool, 0, sizeof(pool));
 	for (i = 0; i < NBLOCKS; i++) pool[i].blk.parent = UNSET;
@@ -316,6 +339,21 @@ static void test_setdirparent(void)
 	CHECK(r == TRUE, "readable next anode: TRUE");
 	CHECK(pool[140].blk.parent == 78 && pool[141].blk.parent == 78 && pool[150].blk.parent == 78 &&
 		  dirty[150] == 1 && dirty[140] == 1, "readable next anode: all three blocks have the new parent (once dirty)");
+
+	/* indexed volume: written blocks get a new datestamp, so an index that
+	 * is not usable goes first */
+	gd.indexing = 1;
+	reset(); IX_INDEX(&pool[100].blk) = 9;
+	r = SetDirParent(40, 77, &gd);
+	CHECK(r == TRUE && drops == 1 && IX_INDEX(&pool[100].blk) == 0 && pool[100].blk.parent == 77,
+		  "index not usable: dropped, then the block rewritten");
+	reset(); IX_INDEX(&pool[100].blk) = 9; usable = 1;
+	r = SetDirParent(40, 77, &gd);
+	CHECK(r == TRUE && drops == 0 && IX_INDEX(&pool[100].blk) == 9, "usable index: kept");
+	reset(); IX_INDEX(&pool[100].blk) = 9; ixioerr = 1;
+	r = SetDirParent(40, 77, &gd);
+	CHECK(r == FALSE && drops == 0 && only_changed(none, 0, 77), "index unreadable: FALSE, nothing written");
+	gd.indexing = 0;
 }
 
 static BOOL rename_to(int srcparent, int dest, BYTE type, ULONG anode, SIPTR *err)

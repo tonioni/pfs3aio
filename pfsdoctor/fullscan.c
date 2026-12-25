@@ -420,7 +420,6 @@ void SearchBlocks(scanelement_t el[], uint32 seqlow, uint32 seqhigh,
 		if (aborting)
 		{
 			volume.showmsg("Aborting block search\n");
-			aborting = 0;
 			break;
 		}
 
@@ -497,9 +496,7 @@ uint32 SearchBlock(uint16 bloktype, uint32 seqnr, uint32 last, uint32 datestamp,
 
 		if (aborting)
 		{
-			// break search, don't break repair
 			volume.showmsg("Aborting block search\n");
-			aborting = 0;
 			break;
 		}
 
@@ -559,7 +556,6 @@ uint32 SearchLastReserved(volume_t *vol)
 		if (aborting)
 		{
 			volume.showmsg("Aborting filesystem search\n");
-			aborting = 0;
 			break;
 		}
 
@@ -617,7 +613,6 @@ uint32 SearchFileSystem(int32 startblok, int32 endblok)
 		if (aborting)
 		{
 			volume.showmsg("Aborting filesystem search\n");
-			aborting = 0;
 			break;
 		}
 
@@ -676,6 +671,10 @@ error_t BuildRext(c_extensionblock_t *rext)
 	r->fnsize = FNSIZE - 1;
 	/* the DosEnvec stored at format time went with the old block */
 	rbl->options &= ~MODE_STORED_GEOM;
+	/* the epoch of the old extension is gone: no index written so far is
+	 * valid */
+	if (rbl->options & MODE_INDEXING)
+		r->index_epoch = rbl->datestamp + 1;
 	r->root_date[0] = time.ds_Days;
 	r->root_date[1] = time.ds_Minute;
 	r->root_date[2] = time.ds_Tick;
