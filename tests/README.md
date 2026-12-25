@@ -270,6 +270,7 @@ uv run tests/dosrules.py [--driver pfs3aio]
 Each packet gets the whole path in one name, so the handler walks every part itself.
 
 - **File in a path:** CreateDir, Lock, Open, DeleteFile and Rename through a file fail with 212 Object wrong type, through a missing directory with 205 Object not found.
+- **Long names:** a name longer than the volume keeps, 31 characters and 106 after `ACTION_SET_FNSIZE` 107, fails with 210 Invalid component name in CreateDir, Open, Rename and MakeLink. Lock, DeleteFile, the source of Rename and a directory in a path fail with 205 Object not found, so an assign goes on to its next directory, and never reach the entry of the first characters. The entries at the longest name keep their names and content after a remount.
 
 Takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
 

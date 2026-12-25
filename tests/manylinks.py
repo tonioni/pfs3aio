@@ -39,8 +39,8 @@ import largefile64 as L  # noqa: E402
 
 check = L.check
 ERRORS = {103: "Not enough memory", 202: "Object in use", 203: "Object already exists",
-          205: "Object not found", 212: "Object wrong type", 213: "Disk not validated",
-          221: "Disk full", 222: "Delete protected", 223: "Write protected"}
+          205: "Object not found", 210: "Invalid component name", 212: "Object wrong type",
+          213: "Disk not validated", 221: "Disk full", 222: "Delete protected", 223: "Write protected"}
 SMALL, BIG = 700, 1500
 PROBES = 5           # files written between the steps
 

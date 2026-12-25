@@ -772,9 +772,9 @@ static LONG SearchInDir(ULONG dirnodenr, STRPTR objectname, union objectinfo *in
 	ENTER("SearchInDir");
 	ctodstr(objectname, intl_name);
 
-	/* truncate */
+	/* no entry has a longer name than the volume keeps */
 	if (intl_name[0] > FILENAMESIZE - 1)
-		intl_name[0] = FILENAMESIZE - 1;
+		return FALSE;
 
 	intltoupper(intl_name);     /* international uppercase objectname */
 	if (g->indexing)
@@ -1751,11 +1751,9 @@ ULONG NewFile (BOOL found, union objectinfo *directory, STRPTR filename, union o
 	if (ReservedAreaIsLocked)
 		return ERROR_DISK_FULL;
 
-	/* truncate filename to 31 characters */
-	if (!(l = strlen(filename)))
+	/* a name longer than the volume keeps is refused, not cut */
+	if (!(l = strlen(filename)) || l > FILENAMESIZE - 1)
 		return ERROR_INVALID_COMPONENT_NAME;
-	if (l > FILENAMESIZE - 1)
-		filename[FILENAMESIZE - 1] = 0x0;
 
 	if (found)
 	{
@@ -1980,14 +1978,12 @@ lockentry_t *NewDir(union objectinfo *parent, STRPTR dirname, SIPTR *error, glob
 	else
 		parentnr = parent->file.direntry->anode;
 
-	/* truncate dirname to 31 characters */
-	if (!(l = strlen(dirname)))
+	/* a name longer than the volume keeps is refused, not cut */
+	if (!(l = strlen(dirname)) || l > FILENAMESIZE - 1)
 	{
 		*error = ERROR_INVALID_COMPONENT_NAME;
 		return DOSFALSE;
 	}
-	if (l > FILENAMESIZE - 1)
-		dirname[FILENAMESIZE - 1] = 0x0;
 
 	/* check if object exists */
 	lookup = SearchInDir(parentnr, dirname, &info, g);
@@ -2498,7 +2494,10 @@ BOOL RenameAndMove (union objectinfo *sourcedi, union objectinfo *srcinfo,
 		return DOSFALSE;
 	}
 	if (strlen(destname) > FILENAMESIZE - 1)
-		destname[FILENAMESIZE - 1] = 0;
+	{
+		*error = ERROR_INVALID_COMPONENT_NAME;
+		return DOSFALSE;
+	}
 
 	/* check if new name allowed
 	 * destpath should exist and file should not
@@ -2949,8 +2948,8 @@ LONG ReadSoftLink(union objectinfo *linkfi, const char *prefix, char *buffer, UL
 	return (LONG) (ptr - buffer);
 }
 
-/* TRUE if name can be made in dir: name is not empty (it is cut to the
- * longest file name), the reserved area is not locked and dir holds no
+/* TRUE if name can be made in dir: name is not empty nor longer than the
+ * longest file name, the reserved area is not locked and dir holds no
  * object of that name; *found is overwritten. FALSE with *error set.
  */
 static BOOL NameIsFree(union objectinfo *dir, STRPTR name, union objectinfo *found, SIPTR *error, globaldata *g)
@@ -2968,14 +2967,12 @@ static BOOL NameIsFree(union objectinfo *dir, STRPTR name, union objectinfo *fou
 		LOCK(dir->file.dirblock);
 	}
 
-	/* truncate filename to 31 characters */
-	if (!(l = strlen(name)))
+	/* a name longer than the volume keeps is refused, not cut */
+	if (!(l = strlen(name)) || l > FILENAMESIZE - 1)
 	{
 		*error = ERROR_INVALID_COMPONENT_NAME;
 		return FALSE;
 	}
-	if (l > FILENAMESIZE - 1)
-		name[FILENAMESIZE - 1] = 0x0;
 
 	/* check reserved area lock */
 	if (ReservedAreaIsLocked)

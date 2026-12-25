@@ -8,6 +8,14 @@ handler walks every part itself. A file in the middle of a path makes the
 packet fail with ERROR_OBJECT_WRONG_TYPE, a missing directory with
 ERROR_OBJECT_NOT_FOUND.
 
+A name longer than the volume keeps, 31 characters or the fnsize set with
+ACTION_SET_FNSIZE less one, is refused with ERROR_INVALID_COMPONENT_NAME by
+every packet that creates a name. A lookup of such a name fails with
+ERROR_OBJECT_NOT_FOUND, so dos.library goes on to the next directory of an
+assign, and must not reach an entry whose name is its first characters. The
+entries at the longest name are still there with their content after a
+remount.
+
 Needs amifuse and rdbtool.
 
 Prints a line per check and, last, "== dosrules: <n> passed, <m> failed ==".
@@ -19,7 +27,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from amitools.vamos.lib.dos.Error import ERROR_OBJECT_NOT_FOUND, ERROR_OBJECT_WRONG_TYPE
+from amitools.vamos.lib.dos.Error import (
+    ERROR_INVALID_COMPONENT_NAME, ERROR_OBJECT_NOT_FOUND, ERROR_OBJECT_WRONG_TYPE)
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
@@ -30,6 +39,7 @@ from deldirloss import make_image  # noqa: E402
 from manylinks import Volume, err  # noqa: E402
 
 check = L.check
+ACTION_SET_FNSIZE = 2222
 
 
 class PathPackets(Volume):
@@ -75,6 +85,19 @@ class PathPackets(Volume):
     def rename(self, name, to):
         return self.reply(self.b.rename_object(self.root, name, self.root, to))
 
+    def update(self, name):
+        fh, res = self.open(name, self.b.launcher.send_findupdate)
+        if fh:
+            self.b.close_file(fh)
+        return res
+
+    def fnsize(self, size):
+        b = self.b
+        with b._lock:
+            pkt, _ = b.launcher.send_packet(b.state, ACTION_SET_FNSIZE, [L.ID_PFS2_DISK, size])
+            b._run_until_reply(pkt, "fnsize")
+            return b.mem.r32(pkt + 16)
+
 
 def path_through_file(p):
     check("write blocker", p.put("/blocker", b"blocker"), "ok")
@@ -89,6 +112,32 @@ def path_through_file(p):
     check("CreateDir nodir/sub", p.mkdir("nodir/sub"), missing)
     check("Lock nodir/sub", p.locate("nodir/sub"), missing)
     check("blocker still read back", p.b.read_file("/blocker", 7, 0), b"blocker")
+
+
+def long_names(p, longest):
+    keep_dir, keep_file = "d" + "a" * (longest - 1), "f" + "b" * (longest - 1)
+    check("CreateDir at %d characters" % longest, p.mkdir(keep_dir), "ok")
+    check("write a file at %d characters" % longest, p.put("/" + keep_file, b"victim"), "ok")
+    bad, missing = err(ERROR_INVALID_COMPONENT_NAME), err(ERROR_OBJECT_NOT_FOUND)
+    for n in sorted({longest + 1, 107, 108} - set(range(longest + 1))):
+        d, f = keep_dir + "a" * (n - longest), keep_file + "b" * (n - longest)
+        check("CreateDir at %d" % n, p.mkdir(d), bad)
+        check("Open MODE_NEWFILE at %d" % n, p.newfile(f), bad)
+        check("Open MODE_READWRITE at %d" % n, p.update(f), bad)
+        check("Rename to %d" % n, p.rename(keep_file, f), bad)
+        check("hard link at %d" % n, p.link(f, keep_file), bad)
+        check("Lock at %d" % n, p.locate(f), missing)
+        check("Lock through a directory at %d" % n, p.locate(d + "/x"), missing)
+        check("Open MODE_NEWFILE through a directory at %d" % n, p.newfile(d + "/x"), missing)
+        check("DeleteFile at %d" % n, p.delete(f), missing)
+        check("Rename from %d" % n, p.rename(f, "x"), missing)
+    return keep_dir, keep_file
+
+
+def kept(b, keep_dir, keep_file, when):
+    names = {e["name"] for e in b.list_dir_path("/")}
+    check("both entries listed with their names " + when, {keep_dir, keep_file} <= names, True)
+    check("file read back " + when, b.read_file("/" + keep_file, 6, 0), b"victim")
 
 
 def main():
@@ -107,9 +156,18 @@ def main():
     try:
         p = PathPackets(b)
         path_through_file(p)
+        short = long_names(p, 31)
+        check("ACTION_SET_FNSIZE 107", p.fnsize(107), 107)
+        wide = long_names(p, 106)
         b.free_lock(p.root)
     finally:
         b.flush_volume()
+        b.close()
+    b = L.open_bridge(Path(image), Path(driver))
+    try:
+        kept(b, *short, "after a remount")
+        kept(b, *wide, "after a remount")
+    finally:
         b.close()
     if a.keep:
         print(image)
