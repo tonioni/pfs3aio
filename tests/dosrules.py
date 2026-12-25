@@ -28,6 +28,12 @@ read it, MODE_NEWFILE still fails with ERROR_OBJECT_IN_USE beside either.
 Two MODE_READWRITE handles then write, seek, read and cut the file in turn,
 the content matches a model after every step and after a remount.
 
+Record locks keep other handles of the file out of a range. A lock that
+cannot wait fails with ERROR_LOCK_COLLISION, one that waits is answered once
+the range is free or fails with ERROR_LOCK_TIMEOUT. The handler answers other
+packets meanwhile, and a close gives the locks back. A handler built without
+RECORDLOCKING answers both packets with ERROR_NOT_IMPLEMENTED.
+
 Needs amifuse and rdbtool.
 
 Prints a line per check and, last, "== dosrules: <n> passed, <m> failed ==".
@@ -40,8 +46,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+from amifuse.startup_runner import ACTION_END, ACTION_INHIBIT
 from amitools.vamos.lib.dos.Error import (
-    ERROR_INVALID_COMPONENT_NAME, ERROR_OBJECT_IN_USE, ERROR_OBJECT_NOT_FOUND, ERROR_OBJECT_WRONG_TYPE)
+    ERROR_BAD_NUMBER, ERROR_DEVICE_NOT_MOUNTED, ERROR_INVALID_COMPONENT_NAME, ERROR_LOCK_COLLISION,
+    ERROR_LOCK_TIMEOUT, ERROR_NOT_A_DOS_DISK, ERROR_NOT_IMPLEMENTED, ERROR_OBJECT_IN_USE,
+    ERROR_OBJECT_NOT_FOUND, ERROR_OBJECT_WRONG_TYPE, ERROR_RECORD_NOT_LOCKED)
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
@@ -52,7 +61,8 @@ from deldirloss import make_image  # noqa: E402
 from manylinks import Volume, err  # noqa: E402
 
 check = L.check
-ACTION_SET_FNSIZE = 2222
+ACTION_DIE, ACTION_LOCK_RECORD, ACTION_FREE_RECORD, ACTION_SET_FNSIZE = 5, 2008, 2009, 2222
+REC_EXCLUSIVE, REC_EXCLUSIVE_IMMED, REC_SHARED, REC_SHARED_IMMED = range(4)
 
 
 class PathPackets(Volume):
@@ -61,6 +71,7 @@ class PathPackets(Volume):
     def __init__(self, b):
         super().__init__(b)
         b._neg_cache_ttl = 0  # the handler answers every lookup, not the bridge
+        self.answers = {}  # of packets whose reply came while another was waited for
 
     def locate(self, name):
         lock, res2 = self.b.locate(self.root, name)
@@ -116,6 +127,36 @@ class PathPackets(Volume):
             b._run_until_reply(pkt, "fnsize")
             return b.mem.r32(pkt + 16)
 
+    def send(self, kind, *args):
+        with self.b._lock:
+            return self.b.launcher.send_packet(self.b.state, kind, list(args))[0]
+
+    def answer(self, pkt):
+        """The answer of a sent packet, "waits" if the handler gives none."""
+        with self.b._lock:
+            while pkt not in self.answers:
+                replies = self.b._run_until_replies()
+                if not replies:
+                    return "waits"
+                for _, reply, res1, res2 in replies:
+                    self.answers[reply] = self.reply((res1, res2))
+        return self.answers.pop(pkt)
+
+    def handle(self, fh):
+        return self.b.mem.r32(fh + 36)  # fh_Arg1
+
+    def ask(self, fh, offset, length, mode, ticks=0):
+        return self.send(ACTION_LOCK_RECORD, self.handle(fh), offset, length, mode, ticks)
+
+    def lock(self, *args):
+        return self.answer(self.ask(*args))
+
+    def unlock(self, fh, offset, length):
+        return self.answer(self.send(ACTION_FREE_RECORD, self.handle(fh), offset, length))
+
+    def close(self, fh):
+        return self.answer(self.send(ACTION_END, self.handle(fh)))
+
 
 def path_through_file(p):
     check("write blocker", p.put("/blocker", b"blocker"), "ok")
@@ -167,6 +208,99 @@ def shared_opens(p):
         for fh in (fh2, fh1):
             if fh:
                 b.close_file(fh)
+
+
+def records(p):
+    busy, late, free = err(ERROR_LOCK_COLLISION), err(ERROR_LOCK_TIMEOUT), err(ERROR_RECORD_NOT_LOCKED)
+    ex, ex_now, sh, sh_now = REC_EXCLUSIVE, REC_EXCLUSIVE_IMMED, REC_SHARED, REC_SHARED_IMMED
+    long = 60 * 50
+    check("write records", (p.put("/records", b"0123456789" * 10), p.put("/other", b"x")), ("ok", "ok"))
+    one, two, three = (p.keep_open("records", m)[0] for m in ("rw", "rw", "old"))
+    other = p.keep_open("other", "rw")[0]
+
+    check("exclusive lock", p.lock(one, 0, 5, ex_now), "ok")
+    check("shared lock on it", p.lock(two, 0, 5, sh_now), busy)
+    check("exclusive lock that overlaps its end", p.lock(two, 4, 10, ex_now), busy)
+    check("exclusive lock behind it", p.lock(two, 5, 5, ex_now), "ok")
+    check("lock around both", p.lock(three, 0, 0xffffffff, sh_now), busy)
+    check("same range of another file", p.lock(other, 0, 5, ex_now), "ok")
+    check("unlock by the handle that has no lock", p.unlock(two, 0, 5), free)
+    check("unlock of a part", p.unlock(one, 0, 4), free)
+    check("unlock", p.unlock(one, 0, 5), "ok")
+    check("second unlock", p.unlock(one, 0, 5), free)
+    check("lock of the free range", p.lock(two, 0, 5, ex_now), "ok")
+    check("unlock both", (p.unlock(two, 0, 5), p.unlock(two, 5, 5)), ("ok", "ok"))
+
+    check("two shared locks", (p.lock(one, 0, 5, sh_now), p.lock(two, 0, 5, sh_now)), ("ok", "ok"))
+    check("exclusive lock on shared ones", p.lock(three, 0, 5, ex_now), busy)
+    check("unlock the shared ones", (p.unlock(one, 0, 5), p.unlock(two, 0, 5)), ("ok", "ok"))
+
+    check("nested locks of one handle", (p.lock(one, 0, 5, ex_now), p.lock(one, 0, 5, ex_now)), ("ok", "ok"))
+    check("first unlock keeps the range", (p.unlock(one, 0, 5), p.lock(two, 0, 5, ex_now)), ("ok", busy))
+    check("second unlock frees it", (p.unlock(one, 0, 5), p.lock(two, 0, 5, ex_now)), ("ok", "ok"))
+    check("unlock it", p.unlock(two, 0, 5), "ok")
+
+    check("ranges at the end of 32 bits", (p.lock(one, 0xfffffff0, 0x100, ex_now), p.lock(two, 0, 5, ex_now),
+          p.lock(two, 0xffffffff, 1, ex_now)), ("ok", "ok", busy))
+    check("unlock them", (p.unlock(one, 0xfffffff0, 0x100), p.unlock(two, 0, 5)), ("ok", "ok"))
+    check("unknown mode", p.lock(one, 0, 5, 4), err(ERROR_BAD_NUMBER))
+
+    check("waiting mode on a free range, no timeout", p.lock(one, 0, 5, ex, 0), "ok")
+    check("waiting mode on a locked range, no timeout", p.lock(two, 0, 5, ex, 0), late)
+    check("timeout of half a second", p.lock(two, 0, 5, sh, 25), late)
+    check("nothing left of the timed out lock", p.unlock(two, 0, 5), free)
+    wait2, wait3 = p.ask(two, 0, 5, sh, long), p.ask(three, 2, 5, sh, long)
+    check("two locks wait", (p.answer(wait2), p.answer(wait3)), ("waits", "waits"))
+    check("handler reads meanwhile", p.b.read_handle(two, 5), b"01234")
+    check("unlock while they wait", p.unlock(one, 0, 5), "ok")
+    check("both have their lock", (p.answer(wait2), p.answer(wait3)), ("ok", "ok"))
+    check("exclusive lock beside them", p.lock(one, 0, 5, ex_now), busy)
+    wait1 = p.ask(one, 0, 5, ex, long)
+    check("exclusive lock waits for both", (p.answer(wait1), p.unlock(two, 0, 5), p.answer(wait1)),
+          ("waits", "ok", "waits"))
+    check("and gets it after the second", (p.unlock(three, 2, 5), p.answer(wait1)), ("ok", "ok"))
+
+    wait2 = p.ask(two, 0, 5, ex, long)
+    check("lock waits for a close", p.answer(wait2), "waits")
+    check("close gives the lock to it", (p.close(one), p.answer(wait2)), ("ok", "ok"))
+    wait3 = p.ask(three, 0, 5, ex, long)
+    check("another waits", p.answer(wait3), "waits")
+    check("close of the waiting handle", (p.close(three), p.answer(wait3)), ("ok", busy))
+    check("the lock is still held", p.unlock(two, 0, 5), "ok")
+    check("close the others", (p.close(two), p.close(other)), ("ok", "ok"))
+
+
+def records_inhibit_die(b):
+    """A waiting lock while the volume is inhibited and when the handler quits."""
+    p = PathPackets(b)
+    one, two = (p.keep_open("records", "rw")[0] for _ in (0, 1))
+    check("lock before the inhibit", p.lock(one, 0, 5, REC_EXCLUSIVE_IMMED), "ok")
+    wait = p.ask(two, 0, 5, REC_EXCLUSIVE, 25)
+    check("inhibit", p.answer(p.send(ACTION_INHIBIT, 0xffffffff)), "ok")
+    check("timeout while inhibited", p.answer(wait), err(ERROR_LOCK_TIMEOUT))
+    check("uninhibit", p.answer(p.send(ACTION_INHIBIT, 0)), "ok")
+    check("the lock is kept over it", p.lock(two, 0, 5, REC_EXCLUSIVE_IMMED), err(ERROR_LOCK_COLLISION))
+    check("inhibit again", p.answer(p.send(ACTION_INHIBIT, 0xffffffff)), "ok")
+    check("lock while inhibited", p.lock(two, 5, 5, REC_EXCLUSIVE_IMMED), err(ERROR_NOT_A_DOS_DISK))
+    check("unlock while inhibited", p.unlock(one, 0, 5), "ok")
+    check("uninhibit again", p.answer(p.send(ACTION_INHIBIT, 0)), "ok")
+    check("the range is free", p.lock(one, 0, 5, REC_EXCLUSIVE_IMMED), "ok")
+    wait = p.ask(two, 0, 5, REC_EXCLUSIVE, 60 * 50)
+    check("lock waits before the quit", p.answer(wait), "waits")
+    p.send(ACTION_DIE)
+    check("quit answers the waiting lock", p.answer(wait), err(ERROR_DEVICE_NOT_MOUNTED))
+
+
+def has_records(p):
+    """Whether the handler is built with RECORDLOCKING. One without refuses the unlock as well."""
+    fh, _ = p.keep_open("shared", "old")
+    res = p.lock(fh, 0, 5, REC_EXCLUSIVE_IMMED)
+    if res == "ok":
+        return check("unlock the first record", p.unlock(fh, 0, 5), "ok") and p.close(fh) == "ok"
+    check("LockRecord and UnLockRecord without RECORDLOCKING", (res, p.unlock(fh, 0, 5)),
+          (err(ERROR_NOT_IMPLEMENTED),) * 2)
+    p.close(fh)
+    return False
 
 
 def end_of_node(p):
@@ -293,6 +427,9 @@ def main():
         end_of_node(p)
         link_size(p)
         shared_opens(p)
+        with_records = has_records(p)
+        if with_records:
+            records(p)
         written = [two_writers(p, seed, seed % 2) for seed in (1, 2, 3, 4)]
         b.free_lock(p.root)
     finally:
@@ -305,6 +442,8 @@ def main():
         check("link size after a remount", {e["name"]: e["size"] for e in b.list_dir_path("/")}.get("link"), 1000)
         for name, data in filter(None, written):
             check("%s read back after a remount" % name, read_all(b, name) == data, True)
+        if with_records:
+            records_inhibit_die(b)
     finally:
         b.close()
     if a.keep:

@@ -539,10 +539,13 @@ struct globaldata
 	struct MsgPort  *timeport;
 	struct timerequest *trequest;
 	struct timerequest *flushrequest;    /* independent writeback deadline        */
+#if RECORDLOCKING
+	struct recordlock *records;         /* record locks, held and waiting       */
+#endif
 	struct MsgPort  *notifyport;        /* the replies to notification msgs come here */
 	ULONG   notifymsgs;                 /* notification msgs not yet replied    */
 	struct MsgPort  *sleepport;         /* for update anode and unsleep packets */
-	struct DosPacket *action;           /* the current handled dospacket        */
+	struct DosPacket *action;           /* the current handled dospacket, NULL if its reply waits */
 
 	struct DeviceNode   *devnode;       /* <4A> from startup msg                */
 	struct FileSysStartupMsg *startup;  /* idem                                 */

@@ -78,7 +78,7 @@ static SIPTR handle(struct DosPacket *a, globaldata *g)
 	return handler_res1;
 }
 #define HANDLER(n) static SIPTR n(struct DosPacket *a, globaldata *g) { return handle(a, g); }
-HANDLER(NotKnown) HANDLER(NotYetImplemented) HANDLER(dd_WriteSFS) HANDLER(dd_SeekRead)
+HANDLER(NotKnown) HANDLER(dd_Record) HANDLER(dd_WriteSFS) HANDLER(dd_SeekRead)
 HANDLER(dd_AddNotify) HANDLER(dd_RemoveNotify) HANDLER(dd_KillEmpty) HANDLER(dd_RemoveDirEntry)
 HANDLER(dd_Sleep) HANDLER(dd_MakeRollover) HANDLER(dd_SetRollover) HANDLER(dd_IsPFS2)
 HANDLER(dd_SignalIdle) HANDLER(dd_SetDeldir) HANDLER(dd_SetFileSize) HANDLER(dd_SetIndexing)

@@ -38,9 +38,11 @@ sys.path.insert(0, TESTS)
 import largefile64 as L  # noqa: E402
 
 check = L.check
-ERRORS = {103: "Not enough memory", 202: "Object in use", 203: "Object already exists",
+ERRORS = {103: "Not enough memory", 115: "Bad number", 202: "Object in use", 203: "Object already exists",
           205: "Object not found", 210: "Invalid component name", 212: "Object wrong type",
-          213: "Disk not validated", 221: "Disk full", 222: "Delete protected", 223: "Write protected"}
+          213: "Disk not validated", 218: "Device not mounted", 221: "Disk full", 222: "Delete protected",
+          223: "Write protected", 225: "Not a DOS disk", 236: "Not implemented",
+          240: "Record not locked", 241: "Lock collision", 242: "Lock timeout"}
 SMALL, BIG = 700, 1500
 PROBES = 5           # files written between the steps
 

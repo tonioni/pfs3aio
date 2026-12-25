@@ -62,6 +62,11 @@
 
 #include "debug.h"
 
+#if RECORDLOCKING
+#include <devices/timer.h>
+#include <dos/record.h>
+#endif
+
 // own includes
 #include "blocks.h"
 #include "struct.h"
@@ -70,6 +75,13 @@
 #include "volume_protos.h"
 #include "anodes_protos.h"
 #include "disk_protos.h"
+
+#if RECORDLOCKING
+/* from boot.c */
+void ReturnPacket(struct DosPacket *, struct MsgPort *, globaldata *g);
+
+static void FreeFileRecords(listentry_t *file, globaldata *g);
+#endif
 
 /**********************************************************************/
 /*                               DEBUG                                */
@@ -345,6 +357,10 @@ void RemoveListEntry (listentry_t *entry, globaldata *g)
 			((listentry_t *)previous)->lock.fl_Link = 0;
 	}
 	entry->lock.fl_Task = NULL;
+#if RECORDLOCKING
+	if (g->records)
+		FreeFileRecords (entry, g);
+#endif
 	FreeListEntry (entry, g);
 
 	if (g->currentvolume != volume)
@@ -518,6 +534,206 @@ BOOL ScanLockList (listentry_t *list, ULONG anodenr)
 	}
 	return FALSE;
 }
+
+#if RECORDLOCKING
+
+/**********************************************************************/
+/*                            RECORD LOCKS                            */
+/**********************************************************************/
+
+/* A record lock of a filehandle, or a packet that waits for one. They are
+ * advisory: only other record locks look at them, reads and writes do not.
+ */
+struct recordlock
+{
+	struct timerequest timer;	/* timeout of a waiting one, must be first */
+	struct recordlock *next;
+	listentry_t *file;
+	ULONG offset;
+	ULONG length;
+	BOOL shared;
+	struct DosPacket *pkt;		/* the packet that waits, NULL once locked */
+};
+
+/* Does another handle of the file hold a lock that keeps 'rec' out? */
+static BOOL RecordConflict(struct recordlock *rec, globaldata *g)
+{
+	struct recordlock *r;
+
+	for (r = g->records; r; r = r->next)
+	{
+		if (r->pkt || r->file == rec->file || (r->shared && rec->shared) ||
+			r->file->anodenr != rec->file->anodenr || r->file->volume != rec->file->volume)
+			continue;
+		if (r->length && rec->length && (r->offset <= rec->offset ?
+			rec->offset - r->offset < r->length : r->offset - rec->offset < rec->length))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Answer the packet that waits for 'rec', its timer has to be done */
+static void AnswerRecord(struct recordlock *rec, LONG error, globaldata *g)
+{
+	struct DosPacket *pkt = rec->pkt;
+
+	rec->pkt = NULL;
+	pkt->dp_Res1 = error ? DOSFALSE : DOSTRUE;
+	pkt->dp_Res2 = error;
+	ReturnPacket(pkt, g->msgport, g);
+}
+
+static void StopRecordTimer(struct recordlock *rec, globaldata *g)
+{
+	if (!CheckIO((struct IORequest *)&rec->timer))
+		AbortIO((struct IORequest *)&rec->timer);
+	WaitIO((struct IORequest *)&rec->timer);
+}
+
+/* Give the waiting packets the records that are free now, oldest first */
+static void GrantRecords(globaldata *g)
+{
+	struct recordlock *r;
+
+	for (r = g->records; r; r = r->next)
+	{
+		if (r->pkt && !RecordConflict(r, g))
+		{
+			StopRecordTimer(r, g);
+			AnswerRecord(r, 0, g);
+		}
+	}
+}
+
+/* ACTION_LOCK_RECORD. A packet that has to wait clears g->action, it is
+ * answered by GrantRecords, RecordTimeout, FreeFileRecords or FailRecordWaiters.
+ */
+BOOL LockRecordPacket(listentry_t *file, struct DosPacket *pkt, globaldata *g)
+{
+	struct recordlock *rec, **tail;
+	ULONG mode = pkt->dp_Arg4, ticks = pkt->dp_Arg5;
+	BOOL wait;
+
+	if (mode > REC_SHARED_IMMED)
+	{
+		pkt->dp_Res2 = ERROR_BAD_NUMBER;
+		return DOSFALSE;
+	}
+	if (!(rec = AllocMemP(sizeof(struct recordlock), g)))
+	{
+		pkt->dp_Res2 = ERROR_NO_FREE_STORE;
+		return DOSFALSE;
+	}
+	rec->next = NULL;
+	rec->file = file;
+	rec->offset = pkt->dp_Arg2;
+	rec->length = pkt->dp_Arg3;
+	rec->shared = mode >= REC_SHARED;
+	rec->pkt = NULL;
+
+	wait = RecordConflict(rec, g);
+	if (wait && (mode == REC_EXCLUSIVE_IMMED || mode == REC_SHARED_IMMED || !ticks))
+	{
+		FreeMemP(rec, g);
+		pkt->dp_Res2 = (mode == REC_EXCLUSIVE || mode == REC_SHARED) ?
+			ERROR_LOCK_TIMEOUT : ERROR_LOCK_COLLISION;
+		return DOSFALSE;
+	}
+
+	for (tail = &g->records; *tail; tail = &(*tail)->next)
+		;
+	*tail = rec;
+	if (wait)
+	{
+		rec->pkt = pkt;
+		rec->timer = *g->trequest;
+		rec->timer.tr_node.io_Message.mn_Node.ln_Type = NT_MESSAGE;	/* not done yet, for CheckIO */
+		rec->timer.tr_node.io_Command = TR_ADDREQUEST;
+		rec->timer.tr_time.tv_secs = ticks / TICKS_PER_SECOND;
+		rec->timer.tr_time.tv_micro = ticks % TICKS_PER_SECOND * (1000000 / TICKS_PER_SECOND);
+		SendIO((struct IORequest *)&rec->timer);
+		g->action = NULL;
+	}
+	return DOSTRUE;
+}
+
+/* ACTION_FREE_RECORD */
+BOOL FreeRecordPacket(listentry_t *file, struct DosPacket *pkt, globaldata *g)
+{
+	struct recordlock *r, **link;
+
+	for (link = &g->records; (r = *link); link = &r->next)
+	{
+		if (!r->pkt && r->file == file &&
+			r->offset == (ULONG)pkt->dp_Arg2 && r->length == (ULONG)pkt->dp_Arg3)
+		{
+			*link = r->next;
+			FreeMemP(r, g);
+			GrantRecords(g);
+			return DOSTRUE;
+		}
+	}
+	pkt->dp_Res2 = ERROR_RECORD_NOT_LOCKED;
+	return DOSFALSE;
+}
+
+/* The filehandle goes away, and with it its locks and the packets that wait on it */
+static void FreeFileRecords(listentry_t *file, globaldata *g)
+{
+	struct recordlock *r, **link = &g->records;
+
+	while ((r = *link))
+	{
+		if (r->file != file)
+		{
+			link = &r->next;
+			continue;
+		}
+		*link = r->next;
+		if (r->pkt)
+		{
+			StopRecordTimer(r, g);
+			AnswerRecord(r, ERROR_LOCK_COLLISION, g);
+		}
+		FreeMemP(r, g);
+	}
+	GrantRecords(g);
+}
+
+static void FailRecord(struct recordlock *rec, LONG error, globaldata *g)
+{
+	struct recordlock **link;
+
+	for (link = &g->records; *link != rec; link = &(*link)->next)
+		;
+	*link = rec->next;
+	AnswerRecord(rec, error, g);
+	FreeMemP(rec, g);
+}
+
+/* The timer of a waiting packet came back to g->timeport */
+void RecordTimeout(struct recordlock *rec, globaldata *g)
+{
+	FailRecord(rec, ERROR_LOCK_TIMEOUT, g);
+}
+
+/* The handler quits: no packet may wait on, nor a timer run */
+void FailRecordWaiters(globaldata *g)
+{
+	struct recordlock *r, *next;
+
+	for (r = g->records; r; r = next)
+	{
+		next = r->next;
+		if (r->pkt)
+		{
+			StopRecordTimer(r, g);
+			FailRecord(r, ERROR_DEVICE_NOT_MOUNTED, g);
+		}
+	}
+}
+
+#endif /* RECORDLOCKING */
 
 
 #if MULTIUSER
