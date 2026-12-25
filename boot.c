@@ -458,7 +458,9 @@ void SAVEDS EntryPoint (void)
 					goto terminate;
 				}
 	
-				ReturnPacket (pkt, msgport, g);
+				/* a packet that waits for a record lock is answered later */
+				if (g->action)
+					ReturnPacket (pkt, msgport, g);
 				if (IsCheckUpdateNeeded(RTBF_CHECK_TH))
 					CheckUpdate (RTBF_CHECK_TH, g);
 				/* A permanently nonempty DOS queue must not starve timer
@@ -600,6 +602,10 @@ static void HandleTimer(globaldata *g)
 			g->flushtimeron = FALSE;
 			flush_expired = TRUE;
 		}
+#if RECORDLOCKING
+		else
+			RecordTimeout((struct recordlock *)msg, g);
+#endif
 	}
 
 	if (g->inhibitcount)
@@ -716,6 +722,9 @@ static void Quit (globaldata *g)
 	// DebugMsg("ACTION_DIE");
 	ENTER("dd_Quit");
 
+#if RECORDLOCKING
+	FailRecordWaiters (g);
+#endif
 	NewList ((struct List *)&notifies);
 
 	if (g->dieing)

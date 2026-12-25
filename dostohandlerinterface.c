@@ -316,7 +316,7 @@ void NormalCommands(struct DosPacket *action, globaldata *g)
 	{
 		case ACTION_LOCK_RECORD:
 		case ACTION_FREE_RECORD:
-			action->dp_Res1 = NotYetImplemented(action, g);
+			action->dp_Res1 = dd_Record(action, g);
 			break;
 
 		case ACTION_ADD_NOTIFY:
@@ -475,6 +475,10 @@ void InhibitedCommands(struct DosPacket *action, globaldata *g)
 			action->dp_Res1 = dd_Unlock(action, g);
 			break;
 
+		case ACTION_FREE_RECORD:    // UnLockRecord(..)
+			action->dp_Res1 = dd_Record(action, g);
+			break;
+
 		case ACTION_CURRENT_VOLUME: // <sendpkt only>
 			action->dp_Res1 = 0;
 			break;
@@ -536,6 +540,7 @@ void InhibitedCommands(struct DosPacket *action, globaldata *g)
 		case ACTION_MORE_CACHE:     // AddBuffers(..)
 		case ACTION_WRITE_PROTECT:  // <sendpkt only>
 		case ACTION_END:            // Close(..)
+		case ACTION_LOCK_RECORD:    // LockRecord(..)
 		case ACTION_CREATE_ROLLOVER:
 #if LARGE_FILE_SIZE || EXTENDED_PACKETS_MORPHOS
 		case ACTION_EXAMINE_OBJECT64:

@@ -29,7 +29,7 @@ typedef struct listentry {
 	union objectinfo info;
 	ULONG dirblocknr;
 } listentry_t;
-typedef struct { listentry_t le; UBYTE checknotify; FSIZE originalsize; } fileentry_t;
+typedef struct { listentry_t le; UBYTE checknotify; BOOL sizechanged; } fileentry_t;
 typedef struct globaldata { int dummy; } globaldata;
 
 #define IsVolumeEntry(e) ((e)->type.flags.type == ETF_VOLUME)
