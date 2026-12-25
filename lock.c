@@ -462,8 +462,8 @@ BOOL _ChangeAccessMode(listentry_t *file, LONG mode, SIPTR *error, globaldata *g
 ** the same dirblock. If it is a link, it CAN reference the same
 ** object
 **
-** Returns FALSE if there is an exclusive lock or if there is
-** write access on a shared lock
+** Returns TRUE if either has an exclusive lock; shared opens for
+** update (MODE_READWRITE) go together, as shared locks do
 **
 */
 BOOL AccessConflict (listentry_t *entry)
@@ -496,14 +496,6 @@ BOOL AccessConflict (listentry_t *entry)
 			if(!SHAREDLOCK(fe->type) || !SHAREDLOCK(entry->type))
 			{
 				DB(Trace(1,"Accessconflict","exclusive lock\n"));
-				return(TRUE);
-			}
-
-			// new & old shared lock, both write? 
-			else if(fe->type.flags.access == ET_SHAREDWRITE &&
-					entry->type.flags.access == ET_SHAREDWRITE)
-			{
-				DB(Trace(1,"Accessconflict","two write locks\n"));
 				return(TRUE);
 			}
 		}

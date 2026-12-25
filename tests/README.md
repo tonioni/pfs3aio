@@ -273,6 +273,7 @@ Each packet gets the whole path in one name, so the handler walks every part its
 - **Long names:** a name longer than the volume keeps, 31 characters and 106 after `ACTION_SET_FNSIZE` 107, fails with 210 Invalid component name in CreateDir, Open, Rename and MakeLink. Lock, DeleteFile, the source of Rename and a directory in a path fail with 205 Object not found, so an assign goes on to its next directory, and never reach the entry of the first characters. The entries at the longest name keep their names and content after a remount.
 - **End of a node:** of two `MODE_OLDFILE` handles on one file, one at the end of the file on a block boundary has to read what the other appended there, also in a new anode apart from the old ones.
 - **Hard link size:** one `MODE_OLDFILE` handle grows a file with a hard link and closes, another cuts it back and closes. The link has to take the size the last close leaves, also after a remount.
+- **Shared update:** two `MODE_READWRITE` opens of one file both succeed and read it, `MODE_NEWFILE` beside either fails with 202 Object in use. Two such handles then write, seek, read and cut the file in turn, and the content has to match a model after every step, after the close and after a remount.
 
 Takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
 

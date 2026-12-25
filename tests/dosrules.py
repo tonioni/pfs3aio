@@ -23,6 +23,11 @@ anode apart from the old ones.
 A hard link takes the size of its file when a handle closes, also a size
 another handle made and this one changed back.
 
+Open with MODE_READWRITE is shared: two of them on one file both succeed and
+read it, MODE_NEWFILE still fails with ERROR_OBJECT_IN_USE beside either.
+Two MODE_READWRITE handles then write, seek, read and cut the file in turn,
+the content matches a model after every step and after a remount.
+
 Needs amifuse and rdbtool.
 
 Prints a line per check and, last, "== dosrules: <n> passed, <m> failed ==".
@@ -30,12 +35,13 @@ Exit status is 0 only if every check passed.
 """
 import argparse
 import os
+import random
 import sys
 import tempfile
 from pathlib import Path
 
 from amitools.vamos.lib.dos.Error import (
-    ERROR_INVALID_COMPONENT_NAME, ERROR_OBJECT_NOT_FOUND, ERROR_OBJECT_WRONG_TYPE)
+    ERROR_INVALID_COMPONENT_NAME, ERROR_OBJECT_IN_USE, ERROR_OBJECT_NOT_FOUND, ERROR_OBJECT_WRONG_TYPE)
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
@@ -146,6 +152,21 @@ def long_names(p, longest):
     return keep_dir, keep_file
 
 
+def shared_opens(p):
+    b = p.b
+    check("write shared", p.put("/shared", b"shared"), "ok")
+    for first, second, want in (("old", "old", "ok"), ("rw", "rw", "ok"), ("rw", "old", "ok"),
+                                ("old", "rw", "ok"), ("rw", "new", err(ERROR_OBJECT_IN_USE)),
+                                ("new", "rw", err(ERROR_OBJECT_IN_USE))):
+        fh1, res1 = p.keep_open("shared", first)
+        fh2, res2 = p.keep_open("shared", second)
+        check("Open %s then %s" % (first, second), (res1, res2), ("ok", want))
+        if fh1 and fh2 and first == second == "rw":
+            check("both MODE_READWRITE handles read", (b.read_handle(fh1, 6), b.read_handle(fh2, 6)),
+                  (b"shared", b"shared"))
+        for fh in (fh2, fh1):
+            if fh:
+                b.close_file(fh)
 
 
 def end_of_node(p):
@@ -183,6 +204,13 @@ def link_size(p):
     check("link size after the close", p.entries()["link"]["size"], 1000)
 
 
+def read_all(b, path):
+    fh, _ = b.open_file(path)
+    got = bytearray()
+    while chunk := b.read_handle(fh, 65536):
+        got += chunk
+    b.close_file(fh)
+    return bytes(got)
 
 
 def set_size(b, fh, size):
@@ -192,6 +220,49 @@ def set_size(b, fh, size):
     return r[0] if r else -1
 
 
+def two_writers(p, seed, close_first):
+    b, rnd, name = p.b, random.Random(seed), "/two%d" % seed
+    check("write %s" % name, p.put(name, b""), "ok")
+    check("hard link to %s" % name, p.link(name[1:] + "link", name[1:]), "ok")
+    fhs = [p.keep_open(name[1:], "rw")[0] for _ in (0, 1)]
+    if not check("two MODE_READWRITE handles on %s" % name, all(fhs), True):
+        for fh in filter(None, fhs):
+            b.close_file(fh)
+        return
+    model, pos, bad = bytearray(), [0, 0], []
+    for step in range(300):
+        h, k = rnd.randrange(2), rnd.random()
+        if k < 0.5:
+            data = rnd.randbytes(rnd.choice((1, 100, 512, 3000, 20000)))
+            if b.write_handle(fhs[h], data) != len(data):
+                bad.append("step %d write" % step)
+            model[pos[h]:pos[h] + len(data)] = data
+            pos[h] += len(data)
+        elif k < 0.7:
+            to = rnd.randrange(len(model) + 1)
+            b.seek_handle(fhs[h], to)
+            pos[h] = to
+        elif k < 0.85:
+            n = rnd.choice((10, 600, 5000))
+            got = b.read_handle(fhs[h], n) or b""
+            if got != bytes(model[pos[h]:pos[h] + n]):
+                bad.append("step %d read" % step)
+            pos[h] += len(got)
+        elif model:
+            size = rnd.randrange(len(model))
+            if set_size(b, fhs[h], size) != size:
+                bad.append("step %d set file size" % step)
+            del model[size:]
+            pos = [min(x, size) for x in pos]
+        if step % 25 == 24 and read_all(b, name) != bytes(model):
+            bad.append("step %d content" % step)
+    check("%s matches the model after every step" % name, bad[:3], [])
+    order = (0, 1) if close_first == 0 else (1, 0)
+    for h in order:
+        b.close_file(fhs[h])
+    check("%s read back after the close" % name, read_all(b, name) == bytes(model), True)
+    check("size of its hard link", p.entries()[name[1:] + "link"]["size"], len(model))
+    return name, bytes(model)
 
 
 def kept(b, keep_dir, keep_file, when):
@@ -221,6 +292,8 @@ def main():
         wide = long_names(p, 106)
         end_of_node(p)
         link_size(p)
+        shared_opens(p)
+        written = [two_writers(p, seed, seed % 2) for seed in (1, 2, 3, 4)]
         b.free_lock(p.root)
     finally:
         b.flush_volume()
@@ -230,6 +303,8 @@ def main():
         kept(b, *short, "after a remount")
         kept(b, *wide, "after a remount")
         check("link size after a remount", {e["name"]: e["size"] for e in b.list_dir_path("/")}.get("link"), 1000)
+        for name, data in filter(None, written):
+            check("%s read back after a remount" % name, read_all(b, name) == data, True)
     finally:
         b.close()
     if a.keep:
