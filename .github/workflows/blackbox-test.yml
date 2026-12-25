@@ -14,6 +14,7 @@ on:
       - tests/manylinks.py
       - tests/directorychains.py
       - tests/deldirloss.py
+      - tests/dosrules.py
       - tests/pfsformat.py
       - tests/indexing.py
       - tests/pfs3img.py
@@ -75,6 +76,9 @@ jobs:
           - name: Deleted file in the deldir under AmiFUSE
             timeout: 10
             test: tests/deldirloss.py --driver pfs3aio
+          - name: Error codes and names of the AmigaDOS packets under AmiFUSE
+            timeout: 10
+            test: tests/dosrules.py --driver pfs3aio
           - name: Format with a reserved area of a chosen size under AmiFUSE
             timeout: 10
             test: tests/pfsformat.py --driver pfs3aio

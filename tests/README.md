@@ -260,6 +260,19 @@ uv run tests/deldirloss.py [--driver pfs3aio] [--pds]
 
 Takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
 
+## error codes and names of the AmigaDOS packets
+
+```sh
+make
+uv run tests/dosrules.py [--driver pfs3aio]
+```
+
+Each packet gets the whole path in one name, so the handler walks every part itself.
+
+- **File in a path:** CreateDir, Lock, Open, DeleteFile and Rename through a file fail with 212 Object wrong type, through a missing directory with 205 Object not found.
+
+Takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
+
 ## format with a reserved area of a chosen size
 
 ```sh

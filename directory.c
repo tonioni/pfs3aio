@@ -508,7 +508,7 @@ static BOOL GetDir(STRPTR dirname, union objectinfo *path, SIPTR *error, globald
 	if (IsFile(*path))
 #endif
 	{
-		*error = ERROR_OBJECT_NOT_FOUND;    // DOPUS doesn't like DIR_NOT_FOUND
+		*error = ERROR_OBJECT_WRONG_TYPE;
 		return DOSFALSE;
 	}
 
