@@ -731,6 +731,9 @@ static ULONG ReadFromFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 	anodeoffset = file->anodeoffset;
 	blockoffset = file->blockoffset;
 	chnode = file->currnode;
+	/* at the end of its node the position moves on once the file has grown past it */
+	if (anodeoffset >= chnode->an.clustersize)
+		CorrectAnodeAC(&chnode, &anodeoffset, g);
 	t = blockoffset + size;
 	fullblks = t>>BLOCKSHIFT;       /* # full blocks */
 	bytesleft = t&BLOCKSIZEMASK;    /* # bytes in last incomplete block */

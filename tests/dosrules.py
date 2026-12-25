@@ -16,6 +16,10 @@ assign, and must not reach an entry whose name is its first characters. The
 entries at the longest name are still there with their content after a
 remount.
 
+Two MODE_OLDFILE handles on one file may both write. One at the end of the
+file on a block boundary reads what the other appended there, also in a new
+anode apart from the old ones.
+
 Needs amifuse and rdbtool.
 
 Prints a line per check and, last, "== dosrules: <n> passed, <m> failed ==".
@@ -85,6 +89,11 @@ class PathPackets(Volume):
     def rename(self, name, to):
         return self.reply(self.b.rename_object(self.root, name, self.root, to))
 
+    def keep_open(self, name, mode):
+        send = {"old": self.b.launcher.send_findinput, "rw": self.b.launcher.send_findupdate,
+                "new": self.b.launcher.send_findoutput}[mode]
+        return self.open(name, send)
+
     def update(self, name):
         fh, res = self.open(name, self.b.launcher.send_findupdate)
         if fh:
@@ -134,6 +143,33 @@ def long_names(p, longest):
     return keep_dir, keep_file
 
 
+
+
+def end_of_node(p):
+    b = p.b
+    for how in ("write", "seek"):
+        name = "end" + how
+        check("write %s" % name, p.put("/" + name, b""), "ok")
+        first, _ = p.keep_open(name, "old")
+        b.write_handle(first, L.pattern(1, 2048))
+        if how == "seek":
+            b.seek_handle(first, 0)
+            b.seek_handle(first, 2048)
+        other, _ = p.keep_open(name, "old")
+        check("write a file after %s" % name, p.put("/after" + how, L.pattern(2, 4096)), "ok")
+        b.seek_handle(other, 0, 1)
+        data = L.pattern(3, 1000)
+        b.write_handle(other, data)
+        check("%s: read at the end of the node after the other handle appended" % name,
+              b.read_handle(first, 100), data[:100])
+        b.close_file(other)
+        b.close_file(first)
+
+
+
+
+
+
 def kept(b, keep_dir, keep_file, when):
     names = {e["name"] for e in b.list_dir_path("/")}
     check("both entries listed with their names " + when, {keep_dir, keep_file} <= names, True)
@@ -159,6 +195,7 @@ def main():
         short = long_names(p, 31)
         check("ACTION_SET_FNSIZE 107", p.fnsize(107), 107)
         wide = long_names(p, 106)
+        end_of_node(p)
         b.free_lock(p.root)
     finally:
         b.flush_volume()
