@@ -249,8 +249,6 @@ struct listentry *MakeListEntry (union objectinfo *info, listtype type, SIPTR *e
 			listentry->lock.fl_Key = listentry->anodenr;
 			// listentry->lock.fl_Volume = MKBADDR(MKBADDR(newinfo.file.dirblock->volume->devlist);
 			// listentry->volume = newinfo.file.dirblock->volume;
-			fe->originalsize = IsDelFile(newinfo) ? GetDDFileSize(dde, g) :
-					GetDEFileSize(newinfo.file.direntry, g);
 
 			fe->anodechain = GetAnodeChain (listentry->anodenr, g);
 			if (!fe->anodechain) {

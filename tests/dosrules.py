@@ -20,6 +20,9 @@ Two MODE_OLDFILE handles on one file may both write. One at the end of the
 file on a block boundary reads what the other appended there, also in a new
 anode apart from the old ones.
 
+A hard link takes the size of its file when a handle closes, also a size
+another handle made and this one changed back.
+
 Needs amifuse and rdbtool.
 
 Prints a line per check and, last, "== dosrules: <n> passed, <m> failed ==".
@@ -166,6 +169,27 @@ def end_of_node(p):
         b.close_file(first)
 
 
+def link_size(p):
+    b = p.b
+    check("write linked", p.put("/linked", L.pattern(4, 1000)), "ok")
+    check("hard link to linked", p.link("link", "linked"), "ok")
+    grow, _ = p.keep_open("linked", "old")
+    cut, _ = p.keep_open("linked", "old")
+    b.seek_handle(grow, 0, 1)
+    b.write_handle(grow, L.pattern(5, 3000))
+    b.close_file(grow)
+    check("cut linked back to 1000 bytes", set_size(b, cut, 1000), 1000)
+    b.close_file(cut)
+    check("link size after the close", p.entries()["link"]["size"], 1000)
+
+
+
+
+def set_size(b, fh, size):
+    with b._lock:
+        pkt, _ = b.launcher.send_set_file_size(b.state, fh, size)
+        r = b._run_until_reply(pkt, "set_file_size")
+    return r[0] if r else -1
 
 
 
@@ -196,6 +220,7 @@ def main():
         check("ACTION_SET_FNSIZE 107", p.fnsize(107), 107)
         wide = long_names(p, 106)
         end_of_node(p)
+        link_size(p)
         b.free_lock(p.root)
     finally:
         b.flush_volume()
@@ -204,6 +229,7 @@ def main():
     try:
         kept(b, *short, "after a remount")
         kept(b, *wide, "after a remount")
+        check("link size after a remount", {e["name"]: e["size"] for e in b.list_dir_path("/")}.get("link"), 1000)
     finally:
         b.close()
     if a.keep:

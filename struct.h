@@ -1046,7 +1046,7 @@ typedef struct
 	ULONG   anodeoffset;        // blocknr binnen currentanode
 	ULONG   blockoffset;        // byteoffset binnen huidig block
 	FSIZE   offset;             // offset tov start of file
-	FSIZE   originalsize;       // size of file at time of opening
+	BOOL    sizechanged;        // this handle changed the size, ACTION_END sets the hard links
 	BOOL    checknotify;        // set if a notify is necessary at ACTION_END time > ALSO touch flag <
 } fileentry_t;
 

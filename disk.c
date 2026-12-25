@@ -909,6 +909,8 @@ static ULONG WriteToFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 
 	oldblocksinfile = (oldfilesize + BLOCKSIZEMASK)>>BLOCKSHIFT;
 	newblocksinfile = (newfileoffset + BLOCKSIZEMASK)>>BLOCKSHIFT;
+	if (newfileoffset > oldfilesize)
+		file->sizechanged = TRUE;
 	if (newblocksinfile > oldblocksinfile)
 	{
 		t = newblocksinfile - oldblocksinfile;
@@ -1270,6 +1272,8 @@ SFSIZE ChangeFileSize(fileentry_t *file, SFSIZE releof, LONG mode, SIPTR *error,
 	oldfilesize = GetDEFileSize(file->le.info.file.direntry, g);
 	oldblocksinfile = (GetDEFileSize(file->le.info.file.direntry, g) + BLOCKSIZEMASK)>>BLOCKSHIFT;
 	newblocksinfile = (abseof+BLOCKSIZEMASK)>>BLOCKSHIFT;
+	if (abseof != oldfilesize)
+		file->sizechanged = TRUE;
 
 	if (newblocksinfile > oldblocksinfile)
 	{

@@ -850,7 +850,6 @@ static SIPTR dd_Close(struct DosPacket *pkt, globaldata * g)
 	if (!IsVolumeEntry(&fe->le) && fe->checknotify)
 #endif
 	{
-		FSIZE size;
 		/* Failures only skip the metadata update: dos.library frees the
 		 * filehandle regardless, so the entry must always be removed.
 		 */
@@ -873,9 +872,8 @@ static SIPTR dd_Close(struct DosPacket *pkt, globaldata * g)
 			goto close_entry;
 		}
 		Touch(&fe->le.info.file, g);
-		size = GetDEFileSize(fe->le.info.file.direntry, g);
-		if (fe->originalsize != size)
-			if (!UpdateLinks(fe->le.info.file.direntry, g))
+		/* every handle that changed the size sets it in the hard links */
+		if (fe->sizechanged && !UpdateLinks(fe->le.info.file.direntry, g))
 			{
 				fe->le.volume->metadata_error = TRUE;
 				pkt->dp_Res2 = PFS_ERROR_INCONSISTENT;
