@@ -539,10 +539,13 @@ struct globaldata
 	struct MsgPort  *timeport;
 	struct timerequest *trequest;
 	struct timerequest *flushrequest;    /* independent writeback deadline        */
+#if RECORDLOCKING
+	struct recordlock *records;         /* record locks, held and waiting       */
+#endif
 	struct MsgPort  *notifyport;        /* the replies to notification msgs come here */
 	ULONG   notifymsgs;                 /* notification msgs not yet replied    */
 	struct MsgPort  *sleepport;         /* for update anode and unsleep packets */
-	struct DosPacket *action;           /* the current handled dospacket        */
+	struct DosPacket *action;           /* the current handled dospacket, NULL if its reply waits */
 
 	struct DeviceNode   *devnode;       /* <4A> from startup msg                */
 	struct FileSysStartupMsg *startup;  /* idem                                 */
@@ -1046,7 +1049,7 @@ typedef struct
 	ULONG   anodeoffset;        // blocknr binnen currentanode
 	ULONG   blockoffset;        // byteoffset binnen huidig block
 	FSIZE   offset;             // offset tov start of file
-	FSIZE   originalsize;       // size of file at time of opening
+	BOOL    sizechanged;        // this handle changed the size, ACTION_END sets the hard links
 	BOOL    checknotify;        // set if a notify is necessary at ACTION_END time > ALSO touch flag <
 } fileentry_t;
 

@@ -19,6 +19,16 @@ BOOL AccessConflict(listentry_t * );
 
 BOOL ScanLockList(listentry_t * , ULONG );
 
+#if RECORDLOCKING
+BOOL LockRecordPacket(listentry_t * , struct DosPacket * , globaldata * );
+
+BOOL FreeRecordPacket(listentry_t * , struct DosPacket * , globaldata * );
+
+void RecordTimeout(struct recordlock * , globaldata * );
+
+void FailRecordWaiters(globaldata * );
+#endif
+
 #if MULTIUSER
 
 ULONG muFS_CheckDeleteAccess (ULONG protection, ULONG flags, globaldata *g);

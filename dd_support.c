@@ -859,7 +859,8 @@ void HandleSleepMsg (globaldata *g)
 			g->action->dp_Res2 = ERROR_ACTION_NOT_KNOWN;
 		}
 
-		ReturnPacket (g->action, g->sleepport, g);
+		if (g->action)
+			ReturnPacket (g->action, g->sleepport, g);
 	}
 	g->action = saved_action;
 }

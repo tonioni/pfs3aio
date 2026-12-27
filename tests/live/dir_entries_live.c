@@ -626,14 +626,18 @@ static void test_searchindir(void)
 	for (i = 254; i <= 255; i++) {
 		sid_reset();
 		memset(longname, 'a', i); longname[i] = 0;
-		memset(ucname, 'A', 107); ucname[107] = 0;			/* names are cut to FILENAMESIZE-1 */
+		memset(ucname, 'A', 107); ucname[107] = 0;			/* names are at most FILENAMESIZE-1 */
 		put_entry(0, 0, ucname);
 		memset(&info, 0, sizeof(info));
 		r = SearchInDir(5, longname, &info, &gd);
 		CHECK(!ctod_overflow, "%d char name: ctodstr overflows intl_name (needs %zu bytes, array has %zu)",
 			i, ctod_need, ctod_cap);
 		CHECK(ctod_need == (size_t)i + 2, "%d char name: ctodstr needed %zu bytes", i, ctod_need);
-		CHECK(r == 1, "%d char name cut to 107 chars finds the 107 char entry (r=%ld)", i, (long)r);
+		CHECK(r == 0, "%d char name does not find the 107 char entry of its first chars (r=%ld)", i, (long)r);
+		longname[107] = 0;
+		memset(&info, 0, sizeof(info));
+		r = SearchInDir(5, longname, &info, &gd);
+		CHECK(r == 1, "107 char name finds the 107 char entry (r=%ld)", (long)r);
 	}
 }
 

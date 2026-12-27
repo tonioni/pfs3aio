@@ -63,7 +63,6 @@
  */
 
 static SIPTR NotKnown(struct DosPacket *pkt, globaldata * g);
-static SIPTR NotYetImplemented(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_IsFileSystem(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_Quit(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_CurrentVolume(struct DosPacket *pkt, globaldata * g);
@@ -77,6 +76,7 @@ static SIPTR dd_Open(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_OpenFromLock(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_Close(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_ChangeMode(struct DosPacket *pkt, globaldata * g);
+static SIPTR dd_Record(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_SeekRead(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_WriteSFS(struct DosPacket *pkt, globaldata * g);
 static SIPTR dd_Relabel(struct DosPacket *pkt, globaldata * g);
@@ -133,12 +133,6 @@ static LONG dd_MorphOSQueryAttr(struct DosPacket *pkt, globaldata *g);
 static SIPTR NotKnown(struct DosPacket *pkt, globaldata * g)
 {
 	pkt->dp_Res2 = ERROR_ACTION_NOT_KNOWN;
-	return DOSFALSE;
-}
-
-static SIPTR NotYetImplemented(struct DosPacket *pkt, globaldata * g)
-{
-	pkt->dp_Res2 = ERROR_NOT_IMPLEMENTED;
 	return DOSFALSE;
 }
 
@@ -850,7 +844,6 @@ static SIPTR dd_Close(struct DosPacket *pkt, globaldata * g)
 	if (!IsVolumeEntry(&fe->le) && fe->checknotify)
 #endif
 	{
-		FSIZE size;
 		/* Failures only skip the metadata update: dos.library frees the
 		 * filehandle regardless, so the entry must always be removed.
 		 */
@@ -873,9 +866,8 @@ static SIPTR dd_Close(struct DosPacket *pkt, globaldata * g)
 			goto close_entry;
 		}
 		Touch(&fe->le.info.file, g);
-		size = GetDEFileSize(fe->le.info.file.direntry, g);
-		if (fe->originalsize != size)
-			if (!UpdateLinks(fe->le.info.file.direntry, g))
+		/* every handle that changed the size sets it in the hard links */
+		if (fe->sizechanged && !UpdateLinks(fe->le.info.file.direntry, g))
 			{
 				fe->le.volume->metadata_error = TRUE;
 				pkt->dp_Res2 = PFS_ERROR_INCONSISTENT;
@@ -930,6 +922,37 @@ static SIPTR dd_ChangeMode(struct DosPacket *pkt, globaldata * g)
 		return DOSFALSE;
 
 	return ChangeAccessMode(listentry, pkt->dp_Arg3, &pkt->dp_Res2);
+}
+
+/* record locks of an open file */
+static SIPTR dd_Record(struct DosPacket *pkt, globaldata * g)
+{
+	// ACTION_LOCK_RECORD, ACTION_FREE_RECORD
+	// ARG1 = APTR fileentry. (filled in by Open())
+	// ARG2 = ULONG offset of the record
+	// ARG3 = ULONG length of the record
+	// ARG4 = ULONG mode, REC_EXCLUSIVE .. REC_SHARED_IMMED (lock only)
+	// ARG5 = ULONG timeout in ticks (lock only)
+	// RES1 = Success/failure (DOSTRUE/DOSFALSE)
+	// RES2 = failurecode (if res1 = DOSFALSE)
+
+#if RECORDLOCKING
+	listentry_t *file = (listentry_t *)pkt->dp_Arg1;
+
+	if (!file || !IsFileEntry(file))
+	{
+		pkt->dp_Res2 = ERROR_OBJECT_WRONG_TYPE;
+		return DOSFALSE;
+	}
+	if (pkt->dp_Type == ACTION_FREE_RECORD)
+		return FreeRecordPacket(file, pkt, g);
+	if (!CheckVolume(file->volume, 0, &pkt->dp_Res2, g))
+		return DOSFALSE;
+	return LockRecordPacket(file, pkt, g);
+#else
+	pkt->dp_Res2 = ERROR_NOT_IMPLEMENTED;
+	return DOSFALSE;
+#endif
 }
 
 /* reading and seeking in an open file */

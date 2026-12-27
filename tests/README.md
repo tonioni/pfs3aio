@@ -260,6 +260,24 @@ uv run tests/deldirloss.py [--driver pfs3aio] [--pds]
 
 Takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
 
+## error codes and names of the AmigaDOS packets
+
+```sh
+make
+uv run tests/dosrules.py [--driver pfs3aio]
+```
+
+Each packet gets the whole path in one name, so the handler walks every part itself.
+
+- **File in a path:** CreateDir, Lock, Open, DeleteFile and Rename through a file fail with 212 Object wrong type, through a missing directory with 205 Object not found.
+- **Long names:** a name longer than the volume keeps, 31 characters and 106 after `ACTION_SET_FNSIZE` 107, fails with 210 Invalid component name in CreateDir, Open, Rename and MakeLink. Lock, DeleteFile, the source of Rename and a directory in a path fail with 205 Object not found, so an assign goes on to its next directory, and never reach the entry of the first characters. The entries at the longest name keep their names and content after a remount.
+- **End of a node:** of two `MODE_OLDFILE` handles on one file, one at the end of the file on a block boundary has to read what the other appended there, also in a new anode apart from the old ones.
+- **Hard link size:** one `MODE_OLDFILE` handle grows a file with a hard link and closes, another cuts it back and closes. The link has to take the size the last close leaves, also after a remount.
+- **Shared update:** two `MODE_READWRITE` opens of one file both succeed and read it, `MODE_NEWFILE` beside either fails with 202 Object in use. Two such handles then write, seek, read and cut the file in turn, and the content has to match a model after every step, after the close and after a remount.
+- **Record locks:** a lock keeps other handles of the file out of an overlapping range unless both are shared, one handle can nest its own. An immediate mode fails with 241 Lock collision, a waiting one with 242 Lock timeout, an unlock of a range that is not locked with 240 Record not locked. A waiting lock is answered after the unlock or the close that frees its range, the handler answers other packets meanwhile. The timeout and an unlock work on an inhibited volume, and `ACTION_DIE` answers what still waits. A handler built with `make RECORDLOCKING=0` has to answer 236 Not implemented.
+
+Takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
+
 ## format with a reserved area of a chosen size
 
 ```sh
