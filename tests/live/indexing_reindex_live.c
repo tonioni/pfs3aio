@@ -15,7 +15,9 @@
  *  - a resume anode that was freed, belongs to another directory or names a
  *    block outside the reserved area is not used, and the step walks from
  *    the first block without reading a block outside the reserved area;
- *  - a new reindex starts at the first block, whatever an earlier one left.
+ *  - a new reindex starts at the first block, whatever an earlier one left;
+ *  - short of reserved blocks, a step moves nothing and makes no shadow
+ *    index, also when the drop of an earlier index had to stop.
  */
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +33,7 @@ typedef struct globaldata {
 	struct volumedata *currentvolume;
 	struct rootblock *rootblock;
 	UWORD locknr;
+	BOOL dirty;
 } globaldata;
 
 #define FIRSTENTRY(b) ((struct direntry *)((b)->blk.entries))
@@ -92,7 +95,11 @@ static struct cdirblock *LoadDirBlock(ULONG blocknr, globaldata *g)
 static BOOL MakeBlockDirty(struct cachedblock *b, globaldata *g) { (void)b; (void)g; return TRUE; }
 static BOOL IxUsable(struct cdirblock *head, BOOL *ioerr, globaldata *g) { (void)head; (void)g; *ioerr = FALSE; return FALSE; }
 static BOOL IxDropDir(ULONG diranodenr, globaldata *g) { (void)diranodenr; (void)g; return TRUE; }
-static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g) { (void)diranodenr; (void)head; (void)g; return TRUE; }
+static LONG dropall;
+static BOOL low, lowstart;
+static LONG IxDropAll(ULONG diranodenr, globaldata *g) { (void)diranodenr; (void)g; return dropall; }
+static BOOL IxLow(globaldata *g) { (void)g; return low; }
+static BOOL IxShort(globaldata *g) { (void)g; return lowstart; }
 static BOOL IxListed(ULONG diranodenr, struct cdirblock *head, globaldata *g) { (void)diranodenr; (void)head; (void)g; return FALSE; }
 
 /* block of anode n in directory dir with tag and entries or none */
@@ -183,12 +190,16 @@ static void setup(void)
 	nextfree = 30;
 }
 
+static SIPTR steperror;
 static LONG step(void)
 {
 	SIPTR error = 0;
+	LONG r;
 
 	loads = 0;
-	return IxReindex(DIR, &error, &gd);
+	r = IxReindex(DIR, &error, &gd);
+	steperror = error;
+	return r;
 }
 
 int main(void)
@@ -262,6 +273,30 @@ int main(void)
 	CHECK(r == 1 && moves == 1 && moved[0] == 13 && vol.reindexdir == DIR && vol.reindexanchor == 30 &&
 		vol.reindexnext == 17, "new reindex: shadow index 30, the first old block moves (%lu)",
 		(unsigned long)moved[0]);
+
+	/* short of reserved blocks: the next step updates first */
+	setup();
+	low = gd.dirty = TRUE;
+	r = step();
+	CHECK(r == 1 && !moves, "few blocks before an update: another step");
+	lowstart = TRUE;
+	setup();
+	r = step();
+	CHECK(r == -1 && steperror == ERROR_DISK_FULL && !moves && vol.reindexdir == DIR, "few blocks: nothing moved");
+	setup();
+	vol.reindexdir = vol.reindexanchor = 0;
+	r = step();
+	CHECK(r == -1 && steperror == ERROR_DISK_FULL && nextfree == 30 && !vol.reindexdir,
+		"few blocks: no shadow index");
+	low = lowstart = gd.dirty = FALSE;
+	dropall = 1;
+	r = step();
+	CHECK(r == -1 && steperror == ERROR_DISK_FULL && nextfree == 30 && !vol.reindexdir,
+		"leaves of an earlier index left: no shadow index");
+	dropall = -1;
+	r = step();
+	CHECK(r == -1 && steperror == ERROR_SEEK_ERROR && nextfree == 30, "read error in the drop");
+	dropall = 0;
 
 	if (failures)
 		return 1;

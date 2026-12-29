@@ -36,6 +36,10 @@ directory that kept its index blocks, and switched on again every name is
 found, as the old index is not used. The same with no update between the
 steps.
 
+On a volume with few free reserved blocks an index of more leaves than that
+is dropped, by ACTION_SET_INDEXING and by an add that finds it invalid, and a
+directory whose drop stopped half way is reindexed with every name found. After each the volume still takes an update.
+
 With 4096 byte blocks an index block takes 509 items instead of 125, so the
 directory with --big files needs more files to split its index.
 
@@ -58,7 +62,7 @@ sys.path.insert(0, TESTS)
 
 import largefile64 as L  # noqa: E402
 from manylinks import Volume  # noqa: E402
-from pfs3img import IX_PLAIN, IXT_ROOT, Image, MODE_INDEXING, name_hash  # noqa: E402
+from pfs3img import IX_PLAIN, IXT_LEAF, IXT_ROOT, Image, MODE_INDEXING, name_hash  # noqa: E402
 
 check = L.check
 ACTION_EXAMINE_OBJECT, ACTION_EXAMINE_NEXT, ACTION_SET_COMMENT = 23, 24, 28
@@ -159,12 +163,12 @@ class Dir:
             self.files[upper(n)] = n
         return bad
 
-    def lookups(self, tag, missing):
-        """Every name as written, upper and lower case; missing names not found."""
+    def lookups(self, tag, missing, step=1):
+        """Every name, or every step-th, as written, upper and lower case; missing names not found."""
         b = self.b
         lock = self.lock()
         bad = []
-        for n in self.files.values():
+        for n in list(self.files.values())[::step]:
             for form in {n, upper(n), lower(n)}:
                 fl, err = b.locate(lock, form)
                 if fl:
@@ -569,6 +573,116 @@ def lost_extension(b):
     check("lost extension: soft protected, flush refused", refused, True)
 
 
+def flushed(b):
+    try:
+        b.flush_volume()
+        return True
+    except OSError:
+        return False
+
+
+def image_get(image, fn):
+    img = Image(image)
+    try:
+        return fn(img)
+    finally:
+        img.close()
+
+
+def leaves(image, name):
+    """Blocks of the directory with the tag of a leaf."""
+    return image_get(image, lambda img: sum(
+        int.from_bytes(img.reserved(bn)[2:4], "big") == IXT_LEAF for _, bn, _ in img.chain(img.lookup("/" + name))))
+
+
+def fill_reserved(b, v, image, want):
+    """Directories in FILL until want reserved blocks are free, or one is refused."""
+    lock, _ = b.locate(0, "FILL")
+    n = 0
+    while (left := image_get(image, lambda img: img.reserved_free) - want) > 0:
+        for _ in range(left // 2 if left > 12 else 1):
+            sub, err = b.create_dir(lock, "%x-%d" % (left, n))
+            n += 1
+            if not sub:
+                b.free_lock(lock)
+                return err
+            b.free_lock(sub)
+        b.flush_volume()
+    b.free_lock(lock)
+    return 0
+
+
+def empty_reserved(b, v, count):
+    """Deletes count directories of FILL."""
+    lock, _ = b.locate(0, "FILL")
+    for e in b.list_dir_path("/FILL")[:count]:
+        v.delete(lock, e["name"])
+    b.free_lock(lock)
+    b.flush_volume()
+
+
+def low_drop(b, image):
+    """The index of L dropped with fewer free blocks than it has leaves."""
+    v = Volume(b)
+    indexing_packet(b, 1)
+    nm = Names(21)
+    b.free_lock(b.create_dir(v.root, "FILL")[0])
+    d = Dir(b, v, "L")
+    check("low reserve: L create 3000 files", d.create([nm.new() for _ in range(3000)]), [])
+    b.flush_volume()
+    n = leaves(image, "L")
+    fill_reserved(b, v, image, n // 2)
+    shutil.copyfile(image, image + ".low")
+    lock = d.lock()
+    check("low reserve: drop an index of %d leaves with %d blocks free" % (n, n // 2),
+          indexing_packet(b, 2, lock), (True, 1))
+    b.free_lock(lock)
+    check("low reserve: create a file after it", v.put("/after", b"x"), "ok")
+    if not check("low reserve: the volume takes the update", flushed(b), True):
+        return
+    check("low reserve: no leaf left", leaves(image, "L"), 0)
+    d.lookups("low reserve, index dropped", [nm.new() for _ in range(20)], 10)
+
+
+def low_add(b, image):
+    """L with an invalid index: the drop of an add stops half way."""
+    v = Volume(b)
+    nm = Names(22)
+    d = listed_dir(b, v, "L")
+    nm.used |= set(d.files)
+    missing = [nm.new() for _ in range(100)]
+    n = leaves(image, "L")
+    check("low reserve, invalid index: create a file", d.create([nm.new()]), [])
+    if not check("low reserve, invalid index: the volume takes the update", flushed(b), True):
+        return
+    left = leaves(image, "L")
+    check("low reserve, invalid index: dropped, %d of %d leaves left" % (left, n), 0 < left < n, True)
+    d.lookups("low reserve, invalid index", missing[:20], 10)
+    empty_reserved(b, v, n // 2)
+    lock = d.lock()
+    check("low reserve, invalid index: reindexed", reindex_steps(b, lock), (True, 0))
+    b.free_lock(lock)
+    b.flush_volume()
+    d.lookups("low reserve, reindexed", missing)
+    image_check(image, ["L"], "low reserve, reindexed")
+
+
+def low_reserve(tmp, driver, child_run):
+    drop = os.path.join(tmp, "lowdrop.hdf")
+    make_image(drop, driver, 512)
+    check("low reserve", child_run("low drop", drop), 0)
+    # the first block of L names itself as index
+    low = drop + ".low"
+    img = Image(low)
+    head = img.lookup("/L")
+    off = img.base + img.chain(head)[0][1] * img.secsize + 8
+    img.close()
+    with open(low, "r+b") as f:
+        f.seek(off)
+        f.write(head.to_bytes(4, "big"))
+    check("low reserve, invalid index", child_run("low add", low), 0)
+
+
 def indexing_packet(b, arg, lock=0):
     """ACTION_SET_INDEXING: (success, RES2)."""
     with b._lock:
@@ -835,6 +949,11 @@ def child(a, driver):
             # closing a bridge whose flush was refused can crash the emulator
             sys.stdout.flush()
             os._exit(1 if L.failed else 0)
+        elif a.phase.startswith("low "):
+            {"low drop": low_drop, "low add": low_add}[a.phase](b, a.image)
+            if L.failed:
+                sys.stdout.flush()
+                os._exit(1)
         elif a.phase == "largefile":
             set_largefile(b)
         elif a.phase == "compat":
@@ -1023,6 +1142,9 @@ def main():
     lost = os.path.join(tmp, "lostext.hdf") if a.blocksize == 512 else None
     if lost:
         lost_extension_check(image, lost, child_run)
+
+    if a.blocksize == 512:
+        low_reserve(tmp, driver, child_run)
 
     for i in range(1, SNAPS + 1):
         s = snapshot_name(image, i)
