@@ -332,9 +332,11 @@ static BOOL IxKeepsBlock(struct fileinfo from, struct direntry *to, globaldata *
 static BOOL IxFreeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globaldata *g);
 static BOOL IxIsDir(ULONG nr, ULONG diranodenr, globaldata *g);
 static BOOL IxMergeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globaldata *g);
-static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g);
+static LONG IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g);
 static ULONG IxChainBlocks(ULONG diranodenr, ULONG limit, globaldata *g);
 static ULONG IxSpare(globaldata *g);
+static BOOL IxLow(globaldata *g);
+static BOOL IxShort(globaldata *g);
 static BOOL UpdateChangedRef(struct fileinfo from, struct fileinfo *to, int diff, globaldata * g);
 
 #if VERSION23
@@ -4680,11 +4682,11 @@ static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *
 			if (!(blk = LoadDirBlock(anode.blocknr + anodeoffset, g)))
 				return FALSE;
 			/* without an index, an index or root block is left over from a
-			 * drop that stopped at a read error */
-			if (IX_ISMETA(&blk->blk) &&
+			 * drop that stopped */
+			if (IX_ISMETA(&blk->blk) && !IxLow(g) &&
 				IxFreeMeta(blk, anodeoffset ? NULL : &anode, previous, diranodenr, g))
 				continue;
-			/* one that stayed is an empty block with tag 0 now */
+			/* one that could not be freed is an empty block with tag 0 now */
 			if (!IX_ISMETA(&blk->blk) && IxPut(blk, newentry, newinfo, g))
 				return TRUE;
 			blocks++;
@@ -4716,10 +4718,11 @@ static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *
 
 /* ownanode of the first block (head) becomes 0, the index and root blocks
  * are freed and the leaves become blocks with tag 0; a meta block that
- * cannot be freed stays as an empty block with tag 0. A read error stops
- * the walk (FALSE): the next add without an index frees the rest.
+ * cannot be freed stays as an empty block with tag 0. 0 done, 1 stopped
+ * short of reserved blocks, -1 on a read error: what is left is not used
+ * without the index, and the next drop goes on.
  */
-static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
+static LONG IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 {
 	struct canode anode;
 	struct cdirblock *blk;
@@ -4734,13 +4737,15 @@ static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 		MakeBlockDirty((struct cachedblock *)head, g);
 	}
 	if (!GetAnode(&anode, diranodenr, g))
-		return FALSE;
+		return -1;
 	previous = walk.mark = anode.nr;
 	walk.steps = 0;
 	while (NextBlock(&anode, &anodeoffset, &walk, g))
 	{
 		if (!(blk = LoadDirBlock(anode.blocknr + anodeoffset, g)))
-			return FALSE;
+			return -1;
+		if ((IX_ISMETA(&blk->blk) || blk->blk.not_used == IXT_LEAF) && IxLow(g))
+			return 1;
 		if (IX_ISMETA(&blk->blk) &&
 			IxFreeMeta(blk, anodeoffset ? NULL : &anode, previous, diranodenr, g))
 			continue;
@@ -4751,11 +4756,32 @@ static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 		}
 		previous = anode.nr;
 	}
-	return anode.blocknr != (ULONG)~0UL;
+	return anode.blocknr != (ULONG)~0UL ? 0 : -1;
+}
+
+/* IxDropIndex to its end, for a caller that has changed nothing yet: an
+ * update gives back the blocks the copies of the leaves took. 1 if the
+ * volume has too few reserved blocks even so.
+ */
+static LONG IxDropAll(ULONG diranodenr, globaldata *g)
+{
+	struct canode anode;
+	struct cdirblock *head;
+	LONG r;
+
+	for (;;)
+	{
+		if (!GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
+			return -1;
+		LOCK(head);
+		r = IxDropIndex(diranodenr, head, g);
+		if (IxShort(g) || r <= 0)
+			return r;
+	}
 }
 
 /* Drops the index of directory diranodenr, for switching indexing off;
- * FALSE on a read error
+ * FALSE on an error
  */
 BOOL IxDropDir(ULONG diranodenr, globaldata *g)
 {
@@ -4764,10 +4790,7 @@ BOOL IxDropDir(ULONG diranodenr, globaldata *g)
 
 	if (!GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
 		return FALSE;
-	if (!IxAnchor(head, g))
-		return TRUE;
-	LOCK(head);
-	return IxDropIndex(diranodenr, head, g);
+	return !IxAnchor(head, g) || IxDropAll(diranodenr, g) >= 0;
 }
 
 /* Frees the leaf blk that its last delete emptied and nothing points into;
@@ -4815,7 +4838,11 @@ static BOOL IxFreeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globa
 		IxFreeMeta(idx, NULL, 0, diranodenr, g);
 		return TRUE;
 	}
-	/* the last leaf went: the directory is its first block again */
+	/* the last leaf went: the directory is its first block again. The two
+	 * blocks go also when IxDropIndex would stop short of reserved blocks. */
+	IxFreeMeta(idx, NULL, 0, diranodenr, g);
+	if (root)
+		IxFreeMeta(root, NULL, 0, diranodenr, g);
 	IxDropIndex(diranodenr, head, g);
 	return TRUE;
 }
@@ -4897,7 +4924,8 @@ static BOOL IxListed(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 	return FALSE;
 }
 
-/* Moves the entries of blk into the shadow index; FALSE with *error set */
+/* Moves the entries of blk into the shadow index, as many as the free
+ * reserved blocks allow; FALSE with *error set */
 static BOOL IxMoveBlock(ULONG diranodenr, struct cdirblock *head, struct cdirblock *blk,
 	SIPTR *error, globaldata *g)
 {
@@ -4954,7 +4982,7 @@ static BOOL IxMoveBlock(ULONG diranodenr, struct cdirblock *head, struct cdirblo
 			*error = ERROR_OBJECT_TOO_LARGE;
 			return FALSE;
 		}
-	} while (!empty);
+	} while (!empty && !IxLow(g));
 	return TRUE;
 }
 
@@ -4985,8 +5013,11 @@ LONG IxReindex(ULONG diranodenr, SIPTR *error, globaldata *g)
 	struct cdirblock *head, *blk, *idx;
 	struct anodewalk walk;
 	ULONG anodeoffset, nr, start, previous;
-	BOOL ioerr;
+	LONG r;
+	BOOL ioerr, low;
 
+	/* the blocks the steps before copied come back first */
+	low = IxShort(g);
 	if (!GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
 		goto seek;
 	LOCK(head);
@@ -5000,13 +5031,20 @@ LONG IxReindex(ULONG diranodenr, SIPTR *error, globaldata *g)
 		/* one directory at a time: another one stays unindexed */
 		if (volume->reindexdir && !IxDropDir(volume->reindexdir, g))
 			goto seek;
-		/* index and root blocks of an earlier run go, its leaves get tag 0 */
-		if (!IxDropIndex(diranodenr, head, g) || !GetAnode(&anode, diranodenr, g))
+		/* index and root blocks of an earlier run go, its leaves get tag 0:
+		 * one left with its tag would pass for a leaf of the new index */
+		if ((r = IxDropAll(diranodenr, g)) > 0)
+		{
+			*error = ERROR_DISK_FULL;
+			return -1;
+		}
+		if (r < 0 || !GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
 			goto seek;
+		LOCK(head);
 		/* a directory of one block makes its index when it grows */
 		if (!anode.next && anode.clustersize == 1)
 			return 0;
-		if (!(idx = IxNewBlock(diranodenr, diranodenr, IXT_INDEX, head->blk.parent, &nr, g)))
+		if (IxLow(g) || !(idx = IxNewBlock(diranodenr, diranodenr, IXT_INDEX, head->blk.parent, &nr, g)))
 		{
 			*error = ERROR_DISK_FULL;
 			return -1;
@@ -5042,6 +5080,14 @@ LONG IxReindex(ULONG diranodenr, SIPTR *error, globaldata *g)
 			/* an empty block that a lock keeps goes with the next update */
 			if (!IX_ISMETA(&blk->blk) && blk->blk.not_used != IXT_LEAF && FIRSTENTRY(blk)->next)
 			{
+				/* the next step updates first, if that was not tried yet */
+				if (IxLow(g) && !low && g->dirty)
+					return 1;
+				if (IxLow(g))
+				{
+					*error = ERROR_DISK_FULL;
+					return -1;
+				}
 				volume->reindexnext = previous;
 				return IxMoveBlock(diranodenr, head, blk, error, g) ? 1 : -1;
 			}
@@ -5165,6 +5211,20 @@ static ULONG IxSpare(globaldata *g)
 		keep = RESFREE_THRESHOLD + 4 * RESERVED_BUFFER + DB_ENTRYSPACE / 8;
 
 	return free > keep ? free - keep : 0;
+}
+
+/* TRUE if the free reserved blocks are left to the packets and the update */
+static BOOL IxLow(globaldata *g)
+{
+	return g->rootblock->reserved_free <= RESFREE_THRESHOLD + 2 * ResIndexing + alloc_data.tbf_resneed;
+}
+
+/* IxLow after an update that gives back the blocks copied since the last */
+static BOOL IxShort(globaldata *g)
+{
+	if (IxLow(g) && g->dirty)
+		UpdateDisk(g);
+	return IxLow(g);
 }
 
 /* TRUE if anode nr still names a block of directory diranodenr, its first
@@ -6093,7 +6153,7 @@ static BOOL SetDirParent(ULONG dirnodenr, ULONG parentnr, globaldata * g)
 			return FALSE;
 		LOCK(blk);
 		if (IX_INDEX(&blk->blk) && !IxUsable(blk, &ioerr, g) &&
-			(ioerr || !IxDropIndex(dirnodenr, blk, g) || !GetAnode(&anode, dirnodenr, g)))
+			(ioerr || IxDropIndex(dirnodenr, blk, g) < 0 || !GetAnode(&anode, dirnodenr, g)))
 			return FALSE;
 	}
 	walk.mark = anode.nr;

@@ -375,6 +375,11 @@ struct rolloverinfo
 #define TBF_THRESHOLD 252
 #define RESFREE_THRESHOLD 10
 
+/* more for a packet that changes the index of two directories, as a rename
+ * from one to the other; fewer in a small reserved area
+ */
+#define ResIndexing (alloc_data.numreserved < 160 ? alloc_data.numreserved / 8 : 20)
+
 /* indices in tobefreed array */
 #define TBF_BLOCKNR 0
 #define TBF_SIZE 1
