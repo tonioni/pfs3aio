@@ -76,6 +76,29 @@ void guiProgress(int level, long progress)
 	progressmark = 1;
 }
 
+/* The first key of a line of the input, 0 at its end or after Ctrl-C. That
+ * does not end a read of a console, so wait for a key there first, which may
+ * be the Ctrl-C itself. */
+static int ReadKey(void)
+{
+	BPTR in = Input();
+	BOOL ready = !IsInteractive(in);
+	int key, c;
+
+	fflush(stdout);
+	while (!ready)
+	{
+		ready = WaitForChar(in, 200000);
+		__chkabort();
+		if (aborting)
+			return 0;
+	}
+	key = c = getchar();
+	while (c != '\n' && c != EOF)
+		c = getchar();
+	return key == EOF || aborting ? 0 : key;
+}
+
 int guiAskUser(char *message, char *okstr, char *cancelstr)
 {
 	clearProgress();
@@ -86,7 +109,9 @@ int guiAskUser(char *message, char *okstr, char *cancelstr)
 			printf("1=<%s> 0=<%s>\n", okstr, cancelstr);
 			if (noninteractive)
 				return 1;
-			scanf("%c", &ch);
+			/* the end of the input or Ctrl-C cancels */
+			if (!(ch = ReadKey()))
+				return 0;
 			if (ch == '1')
 				return 1;
 			if (ch == '0')
@@ -95,7 +120,7 @@ int guiAskUser(char *message, char *okstr, char *cancelstr)
 			printf("Press RETURN to continue\n");
 			if (noninteractive)
 				return 1;
-			scanf("%c", &ch);
+			ReadKey();
 			return 1;
 		}
 	}
