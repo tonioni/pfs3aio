@@ -55,8 +55,14 @@ OUT:pfsdoctor PFS0: CHECK NONINTERACTIVE >OUT:check.txt
 
 DOCTOR = """\
 OUT:pfsdoctor PFS0: CHECK NONINTERACTIVE >OUT:check1.txt
+If WARN
+Echo failed >OUT:check1.failed
+EndIf
 OUT:pfsdoctor PFS0: REPAIR NONINTERACTIVE >OUT:repair.txt
 OUT:pfsdoctor PFS0: CHECK NONINTERACTIVE >OUT:check2.txt
+If WARN
+Echo failed >OUT:check2.failed
+EndIf
 """
 
 LIST = 'List PFS0: ALL FILES LFORMAT "%p%n %l" >OUT:list.txt\n'
@@ -497,13 +503,16 @@ def ask(m, name, hdf, script, keys):
         f.seek(off)
         if f.read(512) != before:
             errs.append("the rootblock was written")
+    if not (out / "failed.txt").exists():
+        errs.append("a cancelled REPAIR returned no error")
     return errs
 
 
 def question_no_input(m, name, hdf, indexing_on):
     # to RAM: first, a question without an end would fill the disk of the host
     script = (
-        "OUT:pfsdoctor PFS0: REPAIR <NIL: >RAM:ask.txt\nType RAM:ask.txt >OUT:ask.txt\n"
+        "OUT:pfsdoctor PFS0: REPAIR <NIL: >RAM:ask.txt\nIf ERROR\nEcho failed >OUT:failed.txt\nEndIf\n"
+        "Type RAM:ask.txt >OUT:ask.txt\n"
     )
     return "a question with input from NIL:", ask(m, name, hdf, script, None)
 
@@ -512,7 +521,8 @@ def question_ctrl_c(m, name, hdf, indexing_on):
     # In a shell with a window of its own. The console sends Ctrl-C to the last
     # task that wrote to it, so the output is not redirected.
     script = (
-        'Echo "OUT:pfsdoctor PFS0: REPAIR" >RAM:ask\n'
+        'Echo "FailAt 1000" >RAM:ask\nEcho "OUT:pfsdoctor PFS0: REPAIR" >>RAM:ask\n'
+        'Echo "If ERROR" >>RAM:ask\nEcho "Echo failed >OUT:failed.txt" >>RAM:ask\nEcho "EndIf" >>RAM:ask\n'
         'Echo "Echo ended >RAM:ended" >>RAM:ask\nEcho "EndShell" >>RAM:ask\n'
         "NewShell CON:0/0/640/200/Shell FROM RAM:ask\n"
         "Lab wait\nWait 1\nIf NOT EXISTS RAM:ended\nSkip wait BACK\nEndIf\n"
@@ -1040,6 +1050,11 @@ def run(m, sc, base, work, indexing_on):
             errs.append("REPAIR did not report '{}'".format(sc["fixed"]))
     else:
         errs += ["CHECK: " + ln for ln in check1] + ["REPAIR: " + ln for ln in repair]
+    # an error only from a check that did not finish
+    for check in ("check1", "check2"):
+        stopped = any(s in text(out / (check + ".txt")) for s in ("ABORTED", "Scan not finished"))
+        if (out / (check + ".failed")).exists() != stopped:
+            errs.append("return code of " + check)
     errs += ["second CHECK: " + ln for ln in lines(out / "check2.txt", "ERROR:")]
     have = set(text(out / "list.txt").splitlines())
     if not have:

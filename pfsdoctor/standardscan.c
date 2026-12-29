@@ -305,7 +305,10 @@ static error_t mainStandardScan(uint32 flags)
 	ShowIndexStats();
 
 	if (ss.stage != finished)
+	{
+		volume.showmsg("Scan not finished\n");
 		return e_max_pass_exceeded;
+	}
 
 	volume.status(0, "finishing up", 2);
 	volume.progress(0, 1);

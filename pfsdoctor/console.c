@@ -395,7 +395,7 @@ int main(int argc, char *argv[])
 {
 	struct RDArgs *rdarg;
 	LONG args[ARGS_SIZE] =  { 0 };
-	int cnt = 0;
+	int cnt = 0, rc = RETURN_FAIL;
 	uint32 opties;
 
 #if 0
@@ -492,7 +492,8 @@ int main(int argc, char *argv[])
 		opties |= SSF_VERBOSE;
 
 	if (OpenVolume()) {
-		StandardScan(opties);
+		/* a scan that stopped early says nothing about the volume */
+		rc = StandardScan(opties) || aborting ? RETURN_ERROR : RETURN_OK;
 		CloseVolume();
 	}
 
@@ -500,7 +501,7 @@ int main(int argc, char *argv[])
 		fclose(logfh);
 
 	FreeArgs(rdarg);
-	return 0;
+	return rc;
 }
 
 void pfsfree(void *p)
