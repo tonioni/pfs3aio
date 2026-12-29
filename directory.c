@@ -6286,7 +6286,7 @@ static LONG BlockTaken(struct canode *anode, globaldata * g)
 		{
 			/* check all bits in field */
 			field = bitmap->blk.bitmap[bmoffset];
-			for (bit = 0, j = 1UL << 31; bit < 32; j >>= 1, bit++)
+			for (bit = 0, j = 1UL << 31; field != (ULONG)~0UL && bit < 32; j >>= 1, bit++)
 			{
 				if (!(field & j))
 				{

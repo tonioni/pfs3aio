@@ -43,6 +43,7 @@ its mock needs other fields or a different layout. Covered:
 | `directory_bounds_live.c` | Reject oversized directory entries and out-of-entry names/comments before caching; safely rewrite valid entries with maximum-length strings |
 | `dd_close_live.c` | `dd_Close` always removes the fileentry (failed volume check, flushed dirblock, ghost volume), so a ghost volume can die |
 | `allocation_live.c` | `InitAllocation`: corrupt free-space counters cannot make the allocator wrap, and the bitmap block count stays within what `GetBitmapBlock` can address |
+| `freelist_live.c` | `UpdateFreeList` marks the freed ranges in the bitmap as a model that sets bit after bit does, over longwords and bitmap blocks, `UndoFreeList` takes them back, and an unreadable bitmap block leaves nothing freed |
 | `anodechain_live.c` | `MakeAnodeChain` fails on an anode chain whose `next` links loop instead of allocating until memory runs out; long valid chains still build |
 | `blocksize_zero_live.c` | `CalculateBlockSize` with a zero (or wrapping) `de_SizeBlock` falls back to 512 bytes instead of spinning forever |
 | `dir_integrity_live.c` | `IsChildOf` treats a `GetParent` failure or a cyclic parent chain as an error, and walks a valid chain of any depth |
