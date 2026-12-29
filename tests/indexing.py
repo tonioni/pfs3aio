@@ -893,6 +893,12 @@ def low_links(b, image):
     b.flush_volume()
     fill_reserved(b, v, image, 11)
     full = str(ERROR_DISK_FULL)
+    with b._lock:
+        b.launcher.send_packet(b.state, 21, [0, v.root, b._alloc_bstr("M")[1], 5])
+        r = b._run_until_replies()
+    check("low links: protection of a file with %d links" % count, bool(r and r[-1][2]), True)
+    shown = {e["name"]: e["protection"] for e in b.list_dir_path("/LINKS")}
+    check("low links: links without it", [n for n in shown if n[0] == "M" and shown[n] != 5], [])
     r = v.rename(v.root, "M", to, "M")
     check("low links: move refused (%s)" % r, full in r, True)
     r = v.delete(v.root, "N")

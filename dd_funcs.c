@@ -768,8 +768,8 @@ static SIPTR dd_Open(struct DosPacket *pkt, globaldata * g)
 		return DOSFALSE;
 	}
 
-	/* if the file was created, the user has to be notified */
-	((fileentry_t *) filefe)->checknotify = !found;
+	/* if the file was created or emptied, the user has to be notified */
+	((fileentry_t *) filefe)->checknotify = !found || pkt->dp_Type == ACTION_FINDOUTPUT;
 	filehandle->fh_Arg1 = (SIPTR)filefe;     // We get this with Read(), Write() etc
 
 	return DOSTRUE;
@@ -866,13 +866,13 @@ static SIPTR dd_Close(struct DosPacket *pkt, globaldata * g)
 			goto close_entry;
 		}
 		Touch(&fe->le.info.file, g);
-		/* every handle that changed the size sets it in the hard links */
-		if (fe->sizechanged && !UpdateLinks(fe->le.info.file.direntry, g))
-			{
-				fe->le.volume->metadata_error = TRUE;
-				pkt->dp_Res2 = PFS_ERROR_INCONSISTENT;
-				ok = FALSE;
-			}
+		/* the hard links take the size and the date */
+		if (!UpdateLinks(fe->le.info.file.direntry, g))
+		{
+			fe->le.volume->metadata_error = TRUE;
+			pkt->dp_Res2 = PFS_ERROR_INCONSISTENT;
+			ok = FALSE;
+		}
 
 		PFSDoNotify(&fe->le.info.file, TRUE, g);
 		fe->checknotify = 0;
@@ -1451,6 +1451,7 @@ static SIPTR dd_SetProperty(struct DosPacket *pkt, globaldata * g)
 	union objectinfo *parentfi, objectfi;
 	SIPTR *error = &pkt->dp_Res2;
 	UBYTE *filename, pathname[PATHSIZE], comment[PATHSIZE];
+	BOOL ok = FALSE;
 #if MULTIUSER
 	struct extrafields extrafields;
 	ULONG flags;
@@ -1460,26 +1461,44 @@ static SIPTR dd_SetProperty(struct DosPacket *pkt, globaldata * g)
 	BCPLtoCString(pathname, sizeof(pathname), (DSTR)BARG3(pkt));
 	SkipColon(filename, pathname);
 	LocateFile(parentfi, filename, objectfi, error);
+	/* a comment belongs to the name, the rest to the object of a link */
+	if (pkt->dp_Type != ACTION_SET_COMMENT)
+	{
+		if (IsSoftLink(objectfi))
+		{
+			*error = ERROR_IS_SOFT_LINK;
+			return DOSFALSE;
+		}
+		if (!GetLinkObject(&objectfi, error, g))
+			return DOSFALSE;
+	}
 	CheckPropertyAccess(objectfi, extrafields, flags, error);
 	PFSDoNotify(&objectfi.file, TRUE, g);
 
 	switch (pkt->dp_Type)
 	{
 		case ACTION_SET_PROTECT:
-			return ProtectFile(&objectfi.file, (ULONG)pkt->dp_Arg4, error, g);
+			ok = ProtectFile(&objectfi.file, (ULONG)pkt->dp_Arg4, error, g);
+			break;
 
 		case ACTION_SET_COMMENT:
 			BCPLtoCString(comment, sizeof(comment), (DSTR)BARG4(pkt));
 			return AddComment(&objectfi, comment, error, g);
 
 		case ACTION_SET_DATE:
-			return SetDate(&objectfi, (struct DateStamp *)pkt->dp_Arg4, error, g);
+			ok = SetDate(&objectfi, (struct DateStamp *)pkt->dp_Arg4, error, g);
+			break;
 
 		case ACTION_SET_OWNER:
-			return SetOwnerID(&objectfi.file, pkt->dp_Arg4, error, g);
+			ok = SetOwnerID(&objectfi.file, pkt->dp_Arg4, error, g);
+			break;
 	}
-
-	return DOSFALSE;
+	if (ok && (IPTR)objectfi.file.direntry > SPECIAL_FLUSHED && !UpdateLinks(objectfi.file.direntry, g))
+	{
+		*error = PFS_ERROR_INCONSISTENT;
+		return DOSFALSE;
+	}
+	return ok ? DOSTRUE : DOSFALSE;
 }
 
 /*

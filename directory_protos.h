@@ -25,6 +25,7 @@ BOOL FindObject(union objectinfo * , STRPTR , union objectinfo * , SIPTR * , glo
 
 BOOL GetParent(union objectinfo * , union objectinfo * , SIPTR * , globaldata * );
 
+BOOL GetLinkObject(union objectinfo * , SIPTR * , globaldata * );
 BOOL FetchObject(ULONG diranodenr, ULONG target, union objectinfo *result, SIPTR *error, globaldata *g);
 
 BOOL ExamineFile(listentry_t * , struct FileInfoBlock * , FSIZE * , SIPTR * , globaldata * );

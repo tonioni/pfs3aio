@@ -897,6 +897,24 @@ read_error:
 	return FALSE;
 }
 
+/* Replaces a hard link in info by the object it names; FALSE on an error */
+BOOL GetLinkObject(union objectinfo *info, SIPTR *error, globaldata *g)
+{
+	struct extrafields extrafields;
+	struct canode linknode;
+
+	if ((IPTR)info->file.direntry <= SPECIAL_FLUSHED ||
+		(info->file.direntry->type != ST_LINKFILE && info->file.direntry->type != ST_LINKDIR))
+		return TRUE;
+	GetExtraFields(info->file.direntry, &extrafields);
+	if (!GetAnode(&linknode, info->file.direntry->anode, g))
+	{
+		*error = PFS_ERROR_INCONSISTENT;
+		return FALSE;
+	}
+	return FetchObject(linknode.clustersize, extrafields.link, info, error, g);
+}
+
 /**********************************************************************/
 /*                       GET DIRECTORY CONTENTS                       */
 /*                       GET DIRECTORY CONTENTS                       */
@@ -3213,7 +3231,7 @@ BOOL CreateLink(union objectinfo * linkdir, STRPTR linkname, union objectinfo * 
 	ULONG linklist, linkdirnr;
 	struct direntry *objectentry, *destentry;
 	UBYTE entrybuffer[MAX_ENTRYSIZE];
-	struct extrafields extrafields;
+	struct extrafields extrafields, linkfields;
 	struct canode linknode, head;
 
 	ENTER("CreateLink");
@@ -3256,19 +3274,23 @@ BOOL CreateLink(union objectinfo * linkdir, STRPTR linkname, union objectinfo * 
 		return DOSFALSE;
 	}
 
-	/* add link info */
+	/* add link info; date, protection and owner are those of the object */
 	destentry = (struct direntry *)entrybuffer;
 	objectentry = object->file.direntry;
-#if MULTIUSER
-	GetExtraFields(destentry, &extrafields);
-#else
+	GetExtraFields(objectentry, &linkfields);
 	memset(&extrafields, 0, sizeof(struct extrafields));
-#endif
+	extrafields.uid = linkfields.uid;
+	extrafields.gid = linkfields.gid;
+	extrafields.prot = linkfields.prot;
 	extrafields.link = objectentry->anode;
 	AddExtraFields(destentry, &extrafields);
 
 	/* copy object info */
 	destentry->fsize = GetDEFileSize32(objectentry, g);
+	destentry->creationday = objectentry->creationday;
+	destentry->creationminute = objectentry->creationminute;
+	destentry->creationtick = objectentry->creationtick;
+	destentry->protection = objectentry->protection;
 	switch (objectentry->type)
 	{
 		case ST_FILE:
@@ -5998,30 +6020,51 @@ void AddExtraFields(struct direntry *direntry, struct extrafields *extra)
 
 
 /*
- * Updates size field of links
+ * Gives the links of object its size, date, protection and owner. FALSE if
+ * one could not be read. A link without the room for the owner keeps its own.
  */
 BOOL UpdateLinks(struct direntry *object, globaldata * g)
 {
 	struct canode linklist;
 	union objectinfo loi;
-	struct extrafields extrafields;
-	ULONG linknr;
+	struct extrafields extrafields, linkfields;
+	/* a link that moves in the directory of object can move object */
+	struct direntry from = *object, *link;
+	ULONG linknr, size;
 	SIPTR error;
 	struct anodewalk walk;
 
 	ENTER("UpdateLinks");
 	GetExtraFields(object, &extrafields);
 	linknr = extrafields.link;
+	size = GetDEFileSize32(object, g);
 	walk.mark = 0;
 	walk.steps = 0;
 	while (linknr)
 	{
+		/* gives back the blocks copied for the links so far */
+		if (ReservedAreaIsLocked && g->dirty)
+			UpdateDisk(g);
 		if (!GetNextAnode(&linklist, linknr, &walk, g))
 			return FALSE;
 		if (!FetchObject(linklist.blocknr, linklist.nr, &loi, &error, g))
 			return FALSE;
-		loi.file.direntry->fsize = GetDEFileSize32(object, g);
+		link = loi.file.direntry;
+		link->fsize = size;
+		link->creationday = from.creationday;
+		link->creationminute = from.creationminute;
+		link->creationtick = from.creationtick;
+		link->protection = from.protection;
 		MakeBlockDirty((struct cachedblock *)loi.file.dirblock, g);
+		GetExtraFields(link, &linkfields);
+		if (linkfields.uid != extrafields.uid || linkfields.gid != extrafields.gid ||
+			linkfields.prot != extrafields.prot)
+		{
+			linkfields.uid = extrafields.uid;
+			linkfields.gid = extrafields.gid;
+			linkfields.prot = extrafields.prot;
+			SetExtraFields(&loi.file, &linkfields, &error, g);
+		}
 		linknr = linklist.next;
 	}
 	return TRUE;
