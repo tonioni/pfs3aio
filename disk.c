@@ -1384,13 +1384,14 @@ BOOL InitDataCache(globaldata *g)
  */
 static int CheckDataCache(ULONG blocknr, globaldata *g)
 {
+	struct reftable *ref = g->dc.ref;
 	int i;
 
 	if (!blocknr || blocknr == (ULONG)-1)
 		return -1;
-	for (i = 0; i < g->dc.size; i++)
+	for (i = 0; i < g->dc.size; i++, ref++)
 	{
-		if (g->dc.ref[i].blocknr == blocknr)
+		if (ref->blocknr == blocknr)
 			return i;
 	}
 
@@ -1572,21 +1573,21 @@ static ULONG UpdateSlot(int slotnr, globaldata *g)
  */
 static void ValidateCache(ULONG blocknr, ULONG numblocks, enum vctype vctype, globaldata *g)
 {
+	struct reftable *ref = g->dc.ref;
 	int i;
 
 	ENTER("ValidateCache");
-	for (i=0; i<g->dc.size; i++)
+	for (i=0; i<g->dc.size; i++, ref++)
 	{
-		if (g->dc.ref[i].blocknr >= blocknr && 
-			g->dc.ref[i].blocknr < blocknr + numblocks)
+		if (ref->blocknr >= blocknr && ref->blocknr < blocknr + numblocks)
 		{
 			if (vctype == read)
 			{
-				if (g->dc.ref[i].dirty)
+				if (ref->dirty)
 					UpdateSlot(i, g);
 			}
 			else    // flush
-				g->dc.ref[i].blocknr = 0;
+				ref->blocknr = 0;
 		}
 	}
 }
@@ -1642,16 +1643,18 @@ ULONG DiskRead(UBYTE *buffer, ULONG blockstoread, ULONG blocknr, globaldata *g)
 	rawerror = RawRead(buffer, blockstoread, blocknr, g);
 	if (!rawerror)
 	{
+		struct reftable *ref = g->dc.ref;
+
 		/* overlay any still-dirty cached blocks in the range (their
 		 * flush in ValidateCache failed): the cache is newer than the
 		 * disk contents just read
 		 */
-		for (i=0; i<g->dc.size; i++)
+		for (i=0; i<g->dc.size; i++, ref++)
 		{
-			if (g->dc.ref[i].dirty && g->dc.ref[i].blocknr >= blocknr &&
-				g->dc.ref[i].blocknr < blocknr + blockstoread)
+			if (ref->dirty && ref->blocknr >= blocknr &&
+				ref->blocknr < blocknr + blockstoread)
 			{
-				memcpy(buffer + ((g->dc.ref[i].blocknr - blocknr)<<BLOCKSHIFT),
+				memcpy(buffer + ((ref->blocknr - blocknr)<<BLOCKSHIFT),
 					&g->dc.data[i<<BLOCKSHIFT], BLOCKSIZE);
 			}
 		}
