@@ -184,6 +184,34 @@ def index_leaf(path):
     return f"tag of leaf {blk} of /d cleared"
 
 
+def index_chain_cut(path):
+    """The anode after the first leaf of /d has no next, so the index names
+    leaves that are not in the chain of the directory."""
+    img = Image(path, write=True)
+    chain = img.chain(img.lookup("d"))
+    leaves = [an for an, b, _ in chain if u16(img.reserved(b), 2) == IXT_LEAF]
+    if img.dirindex("d") is None or len(leaves) < 2:
+        img.close()
+        raise RuntimeError("/d has no index with more than one leaf")
+    img.set_next(leaves[0], 0)
+    img.close()
+    return f"next of anode {leaves[0]} of /d cleared, leaves {leaves[1:]} cut off"
+
+
+def index_chain_loop(path):
+    """The anode after the second leaf of /d links back to the first, so the
+    index names leaves behind the loop."""
+    img = Image(path, write=True)
+    chain = img.chain(img.lookup("d"))
+    leaves = [an for an, b, _ in chain if u16(img.reserved(b), 2) == IXT_LEAF]
+    if img.dirindex("d") is None or len(leaves) < 3:
+        img.close()
+        raise RuntimeError("/d has no index with more than two leaves")
+    img.set_next(leaves[1], leaves[0])
+    img.close()
+    return f"anode {leaves[1]} of /d links to {leaves[0]}, leaves {leaves[2:]} cut off"
+
+
 def deldir_size(path):
     """The rootblock extension gives the deldir more blocks than it has, and
     its roving pointer points behind the real ones."""
@@ -548,6 +576,20 @@ SCENARIOS = [
         "indexing": True,
         "error": "Directory index does not agree with the directory blocks",
         "fixed": "Directory index dropped, the directory is scanned",
+    },
+    {
+        "name": "index-chain-cut",
+        "damage": index_chain_cut,
+        "indexing": True,
+        "error": "Directory index does not agree with the directory blocks",
+        "fixed": "Directory blocks of the index put back into the chain",
+    },
+    {
+        "name": "index-chain-loop",
+        "damage": index_chain_loop,
+        "indexing": True,
+        "error": "Directory anode chain loops",
+        "fixed": "Directory blocks of the index put back into the chain",
     },
     {
         "name": "dirblock-id",
@@ -969,10 +1011,10 @@ def main():
             check=True,
             capture_output=True,
         )
-        # /d spans several dirblocks, which are larger with larger blocks
+        # /d spans several leaves of its index, which are larger with larger blocks
         many = "\n".join(
             f"Copy C:List TO PFS0:d/file-with-a-long-name-{i}"
-            for i in range(160 if a.largefile else 40)
+            for i in range(240 if a.largefile else 120)
         )
         largefile = (
             f"OUT:{Path(a.largefile).name} PFS0: ENABLE >OUT:setlargefile.txt\n"
