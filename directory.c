@@ -308,6 +308,7 @@ static BOOL DirIsEmpty(ULONG, SIPTR *, globaldata *);
 static BOOL MakeDirEntry(BYTE type, UBYTE *name, UBYTE *entrybuffer, globaldata * g);
 static BOOL IsChildOf(union objectinfo child, union objectinfo parent, SIPTR *error, globaldata * g);
 static BOOL SetDirParent(ULONG dirnodenr, ULONG parentnr, globaldata * g);
+static LONG RoomToMove(struct direntry *object, globaldata * g);
 static BOOL DeleteLink(struct fileinfo *link, SIPTR *, globaldata * g);
 static LONG RemapLinks(struct fileinfo *object, globaldata * g);
 static BOOL UpdateLinkDir(struct direntry *object, ULONG newdiran, globaldata * g);
@@ -333,6 +334,7 @@ static BOOL IxFreeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globa
 static BOOL IxIsDir(ULONG nr, ULONG diranodenr, globaldata *g);
 static BOOL IxMergeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globaldata *g);
 static LONG IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g);
+static LONG IxDropAll(ULONG diranodenr, globaldata *g);
 static ULONG IxChainBlocks(ULONG diranodenr, ULONG limit, globaldata *g);
 static ULONG IxSpare(globaldata *g);
 static BOOL IxLow(globaldata *g);
@@ -2151,7 +2153,7 @@ BOOL DeleteObject(union objectinfo * info, SIPTR *error, globaldata * g)
 	remapped = RemapLinks(&info->file, g);
 	if (remapped < 0)
 	{
-		*error = PFS_ERROR_INCONSISTENT;
+		*error = remapped == -2 ? ERROR_DISK_FULL : PFS_ERROR_INCONSISTENT;
 		return DOSFALSE;
 	}
 	if (!remapped)
@@ -2443,6 +2445,7 @@ BOOL RenameAndMove (union objectinfo *sourcedi, union objectinfo *srcinfo,
 	UBYTE entrybuffer[MAX_ENTRYSIZE];
 	ULONG srcanodenr, destanodenr;
 	WORD srcfieldoffset, destfieldoffset, fieldsize;
+	LONG room;
 	union objectinfo destinfo, destdi;
 	UBYTE *srccomment, *destcomment;
 	STRPTR destname;
@@ -2531,6 +2534,13 @@ BOOL RenameAndMove (union objectinfo *sourcedi, union objectinfo *srcinfo,
 	if (IsRealDir(*srcinfo) && (srcanodenr != destanodenr) &&
 		IsChildOf(destdi, *srcinfo, error, g))
 		return DOSFALSE;
+	if (srcanodenr != destanodenr &&
+		srcdirentry->type != ST_LINKDIR && srcdirentry->type != ST_LINKFILE &&
+		(room = RoomToMove(srcdirentry, g)))
+	{
+		*error = room == -2 ? ERROR_DISK_FULL : PFS_ERROR_INCONSISTENT;
+		return DOSFALSE;
+	}
 
 	/* Make destination  */
 	destentry = (struct direntry *)&entrybuffer;
@@ -5977,7 +5987,8 @@ link_failure:
 /*
  * Removes head of linklist and promotes first link as
  * master (NB: object is the main object, NOT a link).
- * Returns 1 if promoted, 0 if no link exists, or -1 on failure.
+ * Returns 1 if promoted, 0 if no link exists, -1 on failure or -2 if there
+ * are too few free blocks for it.
  */
 static LONG RemapLinks(struct fileinfo *object, globaldata * g)
 {
@@ -5987,6 +5998,7 @@ static LONG RemapLinks(struct fileinfo *object, globaldata * g)
 	struct direntry *destentry;
 	UBYTE entrybuffer[MAX_ENTRYSIZE];
 	SIPTR error;
+	LONG room;
 	UWORD fsizex;
 
 	ENTER("RemapLinks");
@@ -6009,6 +6021,8 @@ static LONG RemapLinks(struct fileinfo *object, globaldata * g)
 			return -1;
 		}
 	}
+	if ((room = RoomToMove(object->direntry, g)))
+		return room;
 
 	/* Promote it from link to object */
 	destentry = (struct direntry *)entrybuffer;
@@ -6129,6 +6143,76 @@ static BOOL MoveLink(struct direntry *object, ULONG newdiran, globaldata *g)
 		}
 	}
 	return TRUE;
+}
+
+/* Blocks copied for a changed anode: its block and those of the index above */
+#define ANODECOPIES (g->supermode ? 3 : 2)
+
+/*
+ * Reserved blocks that a change of every anode of a list of links can take.
+ * They are copied each time the walk enters another anode block, as they may
+ * have left the cache since.
+ */
+static ULONG LinkCopies(ULONG anodenr, globaldata * g)
+{
+	struct canode anode;
+	struct anodewalk walk;
+	ULONG copies = 0, seqnr, last = ~0UL;
+
+	walk.mark = 0;
+	walk.steps = 0;
+	while (anodenr && GetNextAnode(&anode, anodenr, &walk, g))
+	{
+		seqnr = g->anodesplitmode ? anodenr >> 16 : anodenr / andata.anodesperblock;
+		if (seqnr != last)
+			copies += ANODECOPIES;
+		last = seqnr;
+		anodenr = anode.next;
+	}
+	return copies;
+}
+
+/*
+ * Before object, not a link, gets another parent: 0 if there are free
+ * reserved blocks to change its links and, for a directory, every dirblock,
+ * -2 if not or -1 on an error. The packet may not have changed anything yet,
+ * as this can update the volume.
+ */
+static LONG RoomToMove(struct direntry *object, globaldata * g)
+{
+	struct canode anode;
+	struct extrafields extrafields;
+	struct cdirblock *blk;
+	ULONG need;
+	BOOL ioerr;
+	LONG r;
+
+	GetExtraFields(object, &extrafields);
+	need = LinkCopies(extrafields.link, g);
+	if (object->type == ST_USERDIR)
+	{
+		/* SetDirParent would drop an index that is not usable */
+		if (g->indexing)
+		{
+			if (!GetAnode(&anode, object->anode, g) || !(blk = LoadDirBlock(anode.blocknr, g)))
+				return -1;
+			LOCK(blk);
+			if (IX_INDEX(&blk->blk) && !IxUsable(blk, &ioerr, g) &&
+				(r = ioerr ? -1 : IxDropAll(object->anode, g)))
+				return r < 0 ? -1 : -2;
+		}
+		/* a changed block walks the chain to its anode, so any of the
+		 * anode blocks may have left the cache */
+		need += (1 + ANODECOPIES) * (1 + IxChainBlocks(object->anode, ~0UL, g));
+	}
+	/* a small one is within the margin of every packet, and a delete of it
+	 * has to work on a full volume */
+	if (need <= 2 * (1 + ANODECOPIES))
+		return 0;
+	need += ResFreeLimit + alloc_data.tbf_resneed;
+	if (g->rootblock->reserved_free <= need && g->dirty)
+		UpdateDisk(g);
+	return g->rootblock->reserved_free > need ? 0 : -2;
 }
 
 /*

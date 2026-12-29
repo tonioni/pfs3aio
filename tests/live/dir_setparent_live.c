@@ -18,6 +18,8 @@
  *  - a real directory moved to another parent: all its dirblocks get the new
  *    parent (the volume root counts as ANODE_ROOTDIR), SetDirParent failure
  *    (anode or dirblock) -> metadata_error, PFS_ERROR_INCONSISTENT, DOSFALSE;
+ *  - too few free reserved blocks for that -> ERROR_DISK_FULL before anything
+ *    is changed;
  *  - a file, a hard link to a directory, a soft link, and a directory renamed
  *    inside its own parent never touch the dirblocks of their anode;
  *  - IsChildOf's verdict is used as is: a directory into itself or its child
@@ -233,6 +235,10 @@ static BOOL ChangeDirEntry(struct fileinfo from, struct direntry *to, union obje
 static BOOL MoveLink(struct direntry *o, ULONG newdiran, globaldata *g) { (void)o; (void)newdiran; (void)g; move_calls++; return TRUE; }
 static void PFSDoNotify(struct fileinfo *fi, BOOL c, globaldata *g) { (void)fi; (void)c; (void)g; notify_calls++; }
 
+/* the free reserved blocks suffice */
+static int room;
+static LONG RoomToMove(struct direntry *object, globaldata *g) { (void)object; (void)g; return room ? 0 : -2; }
+
 #include "gen/IsChildOf.c"
 #include "gen/RenameAndMove.c"
 
@@ -270,6 +276,7 @@ static void reset(void)
 	parent_calls = runaway = chg_calls = move_calls = notify_calls = 0;
 	chg_ok = 1; chg_anode = 0; chg_type = 0;
 	alloc_data.res_alert = 0;
+	room = 1;
 }
 
 /* exactly the blocks in list[] were rewritten (once, new parent), nothing else */
@@ -398,6 +405,15 @@ static void test_rename(void)
 	r = rename_to(N_ROOT, N_W, ST_USERDIR, 30, &e);
 	CHECK(r == DOSTRUE && chg_calls == 1, "dir -> W (below Y): allowed");
 	CHECK(only_changed(xblocks, 3, node_anode[N_W]), "dir -> W: parent is W's anode");
+
+	/* too few free reserved blocks: refused, but not inside the same parent */
+	reset(); room = 0;
+	r = rename_to(N_ROOT, N_Y, ST_USERDIR, 30, &e);
+	CHECK(r == DOSFALSE && e == ERROR_DISK_FULL && vol.metadata_error == 0, "no room: DOSFALSE, DISK_FULL (r=%d e=%ld)", r, (long)e);
+	CHECK(chg_calls == 0 && move_calls == 0 && notify_calls == 0 && only_changed(none, 0, 0), "no room: nothing may have been changed");
+	reset(); room = 0;
+	r = rename_to(N_ROOT, N_ROOT, ST_USERDIR, 30, &e);
+	CHECK(r == DOSTRUE, "no room, rename inside the root: DOSTRUE (r=%d)", r);
 
 	/* SetDirParent fails: anode unreadable / a dirblock unreadable */
 	reset(); tab[30].ok = 0;

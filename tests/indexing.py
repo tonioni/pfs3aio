@@ -63,8 +63,9 @@ ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
 
 import largefile64 as L  # noqa: E402
+from hardlink import make_link  # noqa: E402
 from manylinks import Volume  # noqa: E402
-from pfs3img import IX_PLAIN, IXT_LEAF, IXT_ROOT, Image, MODE_INDEXING, name_hash  # noqa: E402
+from pfs3img import IX_PLAIN, IXT_LEAF, IXT_ROOT, Image, MODE_INDEXING, name_hash, u32  # noqa: E402
 
 check = L.check
 ACTION_EXAMINE_OBJECT, ACTION_EXAMINE_NEXT, ACTION_SET_COMMENT = 23, 24, 28
@@ -818,6 +819,93 @@ def low_moves(b, image):
         image_check(image, ["M1", "M2"], "small volume, renames")
 
 
+def low_tree(b, image):
+    """A large directory moved to another parent, by a rename or by the delete
+    of the original of a hard link, with fewer blocks free than it has."""
+    v = Volume(b)
+    indexed = "index" in os.path.basename(image)
+    if indexed:
+        indexing_packet(b, 1)
+    for name in ("FILL", "TO"):
+        b.free_lock(b.create_dir(v.root, name)[0])
+    to, _ = b.locate(0, "TO")
+    dirs = [Dir(b, v, "R"), Dir(b, v, "H")]
+    for d in dirs:
+        lock = d.lock()
+        for i in range(400):
+            name = "f%04d" % (i * 7919 % 10000)
+            v.put("/%s/%s" % (d.name, name), b"")
+            set_comment(b, lock, name, "c" * 75)
+        b.free_lock(lock)
+    check("low tree: link to H", make_link(b, to, "H", "H"), True)
+    b.flush_volume()
+    if "stale" in image:
+        # an index older than the switch on goes before the move
+        for arg in (3, 1):
+            indexing_packet(b, arg)
+            b.flush_volume()
+    n = image_get(image, lambda img: len(img.chain(img.lookup("/R"))))
+    fill_reserved(b, v, image, n)
+    full = str(ERROR_DISK_FULL)
+    r = v.rename(v.root, "R", to, "R")
+    check("low tree: %d blocks, as many free, move refused (%s)" % (n, r), full in r, True)
+    r = v.delete(v.root, "H")
+    check("low tree: delete of the original refused (%s)" % r, full in r, True)
+    if not check("low tree: the volume takes the update", flushed(b), True):
+        return
+    check("low tree: a file after it", v.put("/after", b"x"), "ok")
+    # just over what the handler asks for, three for each block and the limit
+    empty_reserved(b, v, 2 * n + (40 if indexed else 20))
+    check("low tree: move with room", v.rename(v.root, "R", to, "R"), "ok")
+    check("low tree: delete of the original with room", v.delete(v.root, "H"), "ok")
+    if not check("low tree: the volume takes the moves", flushed(b), True):
+        return
+    for name in ("R", "H"):
+        check("low tree: files of %s" % name, len(b.list_dir_path("/TO/" + name)), 400)
+        parents = image_get(image, lambda img: {
+            u32(img.reserved(bn), 16) for _, bn, _ in img.chain(img.lookup("/TO/" + name))})
+        check("low tree: parent of every block of %s" % name, parents, {image_get(image, lambda img: img.lookup("/TO"))})
+
+
+def low_links(b, image):
+    """Files with hard links all over the anode blocks moved to another parent."""
+    v = Volume(b)
+    for name in ("FILL", "TO", "LINKS", "O"):
+        b.free_lock(b.create_dir(v.root, name)[0])
+    to, links = b.locate(0, "TO")[0], b.locate(0, "LINKS")[0]
+    for name in "MN":
+        v.put("/" + name, name.encode())
+    count = 30
+    bad = 0
+    for i in range(count):
+        for name in "MN":
+            bad += not make_link(b, links, "%s%d" % (name, i), name)
+        for j in range(90):
+            bad += v.put("/O/%d" % (i * 90 + j), b"") != "ok"
+    check("low links: files and links not made", bad, 0)
+    b.free_lock(b.create_dir(v.root, "SMALL")[0])
+    check("low links: link to a small directory", make_link(b, to, "SMALL", "SMALL"), True)
+    b.flush_volume()
+    fill_reserved(b, v, image, 11)
+    full = str(ERROR_DISK_FULL)
+    r = v.rename(v.root, "M", to, "M")
+    check("low links: move refused (%s)" % r, full in r, True)
+    r = v.delete(v.root, "N")
+    check("low links: delete of the original refused (%s)" % r, full in r, True)
+    check("low links: a small directory with a link is deleted", v.delete(v.root, "SMALL"), "ok")
+    if not check("low links: the volume takes the update", flushed(b), True):
+        return
+    empty_reserved(b, v, 2 * count + 10)
+    check("low links: move with room", v.rename(v.root, "M", to, "M"), "ok")
+    b.flush_volume()
+    check("low links: delete of the original with room", v.delete(v.root, "N"), "ok")
+    if not check("low links: the volume takes the moves", flushed(b), True):
+        return
+    check("low links: links left", len(b.list_dir_path("/LINKS")), 2 * count)
+    wrong = [i for i in range(count) for name in "MN" if b.read_file("/LINKS/%s%d" % (name, i), 1, 0) != name.encode()]
+    check("low links: links with other contents", wrong, [])
+
+
 def low_reserve(tmp, driver, child_run):
     drop, split = os.path.join(tmp, "lowdrop.hdf"), os.path.join(tmp, "lowsplit.hdf")
     steps, tiny = os.path.join(tmp, "lowsteps.hdf"), os.path.join(tmp, "small.hdf")
@@ -839,6 +927,13 @@ def low_reserve(tmp, driver, child_run):
         check("low reserve, off", child_run("low off", split + ".full"), 0)
     make_image(steps, driver, 512)
     check("low reserve, steps", child_run("low steps", steps), 0)
+    for name in ("treeindex", "treeindexstale", "treeplain"):
+        tree = os.path.join(tmp, name + ".hdf")
+        make_image(tree, driver, 512)
+        check("low tree, %s" % name, child_run("low tree", tree), 0)
+    links = os.path.join(tmp, "links.hdf")
+    make_image(links, driver, 512)
+    check("low links", child_run("low links", links), 0)
     make_image(tiny, driver, 512, "500K")
     check("small volume", child_run("low small", tiny), 0)
     for size, seed in (("600K", 1), ("600K", 2), ("1100K", 3), ("1100K", 4)):
@@ -1115,7 +1210,7 @@ def child(a, driver):
             os._exit(1 if L.failed else 0)
         elif a.phase.startswith("low "):
             {"low drop": low_drop, "low add": low_add, "low split": low_split, "low off": low_off,
-             "low steps": low_steps, "low small": small, "low moves": low_moves}[a.phase](b, a.image)
+             "low steps": low_steps, "low small": small, "low moves": low_moves, "low tree": low_tree, "low links": low_links}[a.phase](b, a.image)
             if L.failed:
                 sys.stdout.flush()
                 os._exit(1)
