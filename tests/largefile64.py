@@ -60,6 +60,16 @@ passed = 0
 failures = []        # (check, got, want) of every failed check
 
 
+def make_link(b, root, name, to):
+    target, _ = b.locate(0, to)
+    with b._lock:
+        _, link_name = b._alloc_bstr(name)
+        b.launcher.send_packet(b.state, ACTION_MAKE_LINK, [root, link_name, target, LINK_HARD])
+        r = b._run_until_replies()
+    b.free_lock(target)
+    return bool(r) and r[-1][2] != 0
+
+
 def check(what, got, want):
     global failed, passed
     ok = got == want
@@ -476,25 +486,16 @@ def run(b, pk):
     for n, d in small.items():
         check("read " + n + " after rename", b.read_file("/" + n, len(d), 0), d)
 
-    def make_link(name, to):
-        target, _ = b.locate(0, to)
-        with b._lock:
-            _, link_name = b._alloc_bstr(name)
-            b.launcher.send_packet(b.state, ACTION_MAKE_LINK, [root, link_name, target, LINK_HARD])
-            r = b._run_until_replies()
-        b.free_lock(target)
-        return bool(r) and r[-1][2] != 0
-
     # the directory lists a link with its own copy of the size
     bigname = "BIGGER_NAME_FOR_A_BIG_FILE"
-    check("hard link to the large file", make_link("LNK", bigname), True)
+    check("hard link to the large file", make_link(b, root, "LNK", bigname), True)
     sizes = {e["name"]: e["size"] for e in b.list_dir_path("/")}
     check("listed size of the link", sizes.get("LNK"), 0xFFFFFFFF)
     res = b.delete_object(root, "LNK")
     check("delete the link", res[0] != 0, True)
 
     # deleting the original promotes a link to the file
-    check("second hard link", make_link("LNK2", bigname), True)
+    check("second hard link", make_link(b, root, "LNK2", bigname), True)
     res = b.delete_object(root, bigname)
     check("delete the original", res[0] != 0, True)
     b.flush_volume()

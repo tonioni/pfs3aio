@@ -63,7 +63,6 @@ ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
 
 import largefile64 as L  # noqa: E402
-from hardlink import make_link  # noqa: E402
 from manylinks import Volume  # noqa: E402
 from pfs3img import IX_PLAIN, IXT_LEAF, IXT_ROOT, Image, MODE_INDEXING, MODE_SUPERINDEX, name_hash, u32  # noqa: E402
 
@@ -842,7 +841,7 @@ def low_tree(b, image):
             v.put("/%s/%s" % (d.name, name), b"")
             set_comment(b, lock, name, "c" * 75)
         b.free_lock(lock)
-    check("low tree: link to H", make_link(b, to, "H", "H"), True)
+    check("low tree: link to H", L.make_link(b, to, "H", "H"), True)
     b.flush_volume()
     if "stale" in image:
         # an index older than the switch on goes before the move
@@ -884,12 +883,12 @@ def low_links(b, image):
     bad = 0
     for i in range(count):
         for name in "MN":
-            bad += not make_link(b, links, "%s%d" % (name, i), name)
+            bad += not L.make_link(b, links, "%s%d" % (name, i), name)
         for j in range(90):
             bad += v.put("/O/%d" % (i * 90 + j), b"") != "ok"
     check("low links: files and links not made", bad, 0)
     b.free_lock(b.create_dir(v.root, "SMALL")[0])
-    check("low links: link to a small directory", make_link(b, to, "SMALL", "SMALL"), True)
+    check("low links: link to a small directory", L.make_link(b, to, "SMALL", "SMALL"), True)
     b.flush_volume()
     fill_reserved(b, v, image, 11)
     full = str(ERROR_DISK_FULL)
