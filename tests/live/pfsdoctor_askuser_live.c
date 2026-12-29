@@ -1,4 +1,4 @@
-/* LIVE @src pfsdoctor/console.c @func ReadKey @func guiAskUser
+/* LIVE @src pfsdoctor/console.c @func ReadConsoleKey @func ReadKey @func guiAskUser
  *
  * The question pfsdoctor asks before it rebuilds something, with the real
  * guiAskUser and a real standard input:
@@ -7,7 +7,9 @@
  *  - 1 is ok, 0 is cancel, another key asks again;
  *  - a question with ok only returns, also at the end of the input;
  *  - after Ctrl-C the question is a cancel, whatever is read, and on a console
- *    also when no line comes;
+ *    also when no line comes, or a key came before it;
+ *  - on a console the first key of the line counts, a deleted one does not, and
+ *    the console is raw only while it is read;
  *  - NONINTERACTIVE answers ok without reading.
  */
 #include <setjmp.h>
@@ -23,13 +25,16 @@ static int prints;
 static jmp_buf endless;
 
 static void clearProgress(void) { }
-/* a console where the third key to wait for is Ctrl-C */
-static BOOL interactive;
+/* a console with keys, then Ctrl-C at the third wait without one */
+static BOOL interactive, raw;
+static const char *keys = "";
 static int waits;
 typedef LONG BPTR;
 #define Input() 1
 #define IsInteractive(fh) interactive
-#define WaitForChar(fh, us) (++waits > MAXPRINTS ? (longjmp(endless, 1), FALSE) : waits == 3)
+#define WaitForChar(fh, us) (*keys || (++waits > MAXPRINTS ? (longjmp(endless, 1), FALSE) : FALSE))
+#define SetMode(fh, mode) (raw = (mode))
+#define Read(fh, buf, len) (raw ? *(buf) = *keys++, 1 : -1)
 #define __chkabort() (aborting = waits >= 3)
 
 /* counts the output of the question and leaves one that does not end */
@@ -42,9 +47,12 @@ static int ask_printf(const char *fmt, ...)
 }
 
 #define printf ask_printf
+#define putchar(c) ((void)(c))
+#include "gen/ReadConsoleKey.c"
 #include "gen/ReadKey.c"
 #include "gen/guiAskUser.c"
 #undef printf
+#undef putchar
 
 static int failures;
 
@@ -90,6 +98,19 @@ int main(void)
 	interactive = TRUE;
 	expect("Ctrl-C on a console", ask("1\n", "cancel"), 0);
 	aborting = false;
+	keys = "1";
+	expect("a key, then Ctrl-C on a console", ask("", "cancel"), 0);
+	aborting = false;
+	keys = "1\003";
+	expect("a key, then Ctrl-C read as a key", ask("", "cancel"), 0);
+	aborting = false;
+	keys = "1\r";
+	expect("1 on a console", ask("", "cancel"), 1);
+	keys = "1\b0\r";
+	expect("1 deleted, then 0", ask("", "cancel"), 0);
+	keys = "\r1\r";
+	expect("RETURN, then 1", ask("", "cancel"), 1);
+	expect("console left raw", raw, FALSE);
 	interactive = FALSE;
 	noninteractive = TRUE;
 	expect("NONINTERACTIVE", ask("", "cancel"), 1);

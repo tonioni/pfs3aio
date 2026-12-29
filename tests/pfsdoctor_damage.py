@@ -527,7 +527,8 @@ def question_ctrl_c(m, name, hdf, indexing_on):
         "NewShell CON:0/0/640/200/Shell FROM RAM:ask\n"
         "Lab wait\nWait 1\nIf NOT EXISTS RAM:ended\nSkip wait BACK\nEndIf\n"
     )
-    return "Ctrl-C at a question", ask(m, name, hdf, script, "ctrl+c")
+    # a key first: a read of the console alone waits for the end of the line then
+    return "Ctrl-C at a question", ask(m, name, hdf, script, "x ctrl+c")
 
 
 def low_reserve(m, name, hdf, indexing_on, share, script):
@@ -901,7 +902,7 @@ class Machine:
             elif keys and time.time() - keyed > 15:
                 keyed = time.time()
                 self.pressed += 1
-                subprocess.run(["xdotool", "key", keys], env=self.x11(d), check=False)
+                subprocess.run(["xdotool", "key", *keys.split()], env=self.x11(d), check=False)
                 print(f"{name}: no output for a while, pressed {keys}", flush=True)
         took = time.time() - t0
         if not (out / "done").exists():

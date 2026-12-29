@@ -76,23 +76,69 @@ void guiProgress(int level, long progress)
 	progressmark = 1;
 }
 
-/* The first key of a line of the input, 0 at its end or after Ctrl-C. That
- * does not end a read of a console, so wait for a key there first, which may
- * be the Ctrl-C itself. */
+/* The first key of a line typed in a console, 0 at the end of the input or
+ * after Ctrl-C. Ctrl-C does not end a read there, so the console is raw and
+ * read only when there is a key. */
+static int ReadConsoleKey(BPTR in)
+{
+	int len = 0;
+	UBYTE c, key = 0;
+
+	SetMode(in, 1);
+	for (;;)
+	{
+		if (WaitForChar(in, 200000))
+		{
+			if (Read(in, &c, 1) != 1 || c == 0x1c)
+			{
+				key = 0;
+				break;
+			}
+			if (c == 3)
+				aborting = 1;
+			else if (c == '\r' || c == '\n')
+			{
+				if (!len)
+					key = '\n';
+				break;
+			}
+			else if (c == 8)
+			{
+				if (len)
+				{
+					len--;
+					printf("\b \b");
+				}
+			}
+			else if (c >= ' ' && c < 0x7f)
+			{
+				if (!len++)
+					key = c;
+				putchar(c);
+			}
+			fflush(stdout);
+		}
+		__chkabort();
+		if (aborting)
+		{
+			key = 0;
+			break;
+		}
+	}
+	SetMode(in, 0);
+	printf("\n");
+	return key;
+}
+
+/* The first key of a line of the input, 0 at its end or after Ctrl-C */
 static int ReadKey(void)
 {
 	BPTR in = Input();
-	BOOL ready = !IsInteractive(in);
 	int key, c;
 
 	fflush(stdout);
-	while (!ready)
-	{
-		ready = WaitForChar(in, 200000);
-		__chkabort();
-		if (aborting)
-			return 0;
-	}
+	if (IsInteractive(in))
+		return ReadConsoleKey(in);
 	key = c = getchar();
 	while (c != '\n' && c != EOF)
 		c = getchar();
