@@ -17,7 +17,8 @@ slots of the rootblock extension have to match the deldir size after every
 scenario. With --largefile the volume has 4096 byte blocks, so it is PFS\\2,
 and setlargefile turns on its large file mode. With --setindexing the index
 scenarios switch indexing on in their copy with setindexing before the
-damage.
+damage. The scenarios with their own run function test a question of pfsdoctor
+and indexed directories with few free reserved blocks.
 """
 
 import argparse
@@ -34,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pfs3img import IXT_LEAF, Image, u16, u32
+from pfs3img import IXT_LEAF, MODE_INDEXING, Image, u16, u32
 
 DOSTYPE = "0x50465303"
 ROOTBLOCK = 2
@@ -472,6 +473,149 @@ def poke(path, off, data):
 # largefile: only on a large file volume, the others never see fsizex;
 # powercut: the emulator is killed right after a copy instead, as at a power cut,
 # and nothing may need repair.
+# Scenarios that are not CHECK, REPAIR and CHECK of a damaged copy: each takes
+# the machine, the name, the image and the switch to indexing and returns what
+# it did and what went wrong.
+
+
+def ask(m, name, hdf, script, keys):
+    """REPAIR without a rootblock asks whether to build one. It has to end as
+    a cancel and leave the block alone."""
+    img = Image(hdf)
+    off = img.base + ROOTBLOCK * img.secsize
+    img.close()
+    with open(hdf, "r+b") as f:
+        f.seek(off)
+        f.write(b"XXXX")
+        f.seek(off)
+        before = f.read(512)
+    out = m.boot(name, hdf, script, keys=keys)
+    errs = []
+    if not (m.pressed if keys else "Rootblock not found" in text(out / "ask.txt")):
+        errs.append("pfsdoctor did not ask")
+    with open(hdf, "rb") as f:
+        f.seek(off)
+        if f.read(512) != before:
+            errs.append("the rootblock was written")
+    return errs
+
+
+def question_no_input(m, name, hdf, indexing_on):
+    # to RAM: first, a question without an end would fill the disk of the host
+    script = (
+        "OUT:pfsdoctor PFS0: REPAIR <NIL: >RAM:ask.txt\nType RAM:ask.txt >OUT:ask.txt\n"
+    )
+    return "a question with input from NIL:", ask(m, name, hdf, script, None)
+
+
+def question_ctrl_c(m, name, hdf, indexing_on):
+    # In a shell with a window of its own. The console sends Ctrl-C to the last
+    # task that wrote to it, so the output is not redirected.
+    script = (
+        'Echo "OUT:pfsdoctor PFS0: REPAIR" >RAM:ask\n'
+        'Echo "Echo ended >RAM:ended" >>RAM:ask\nEcho "EndShell" >>RAM:ask\n'
+        "NewShell CON:0/0/640/200/Shell FROM RAM:ask\n"
+        "Lab wait\nWait 1\nIf NOT EXISTS RAM:ended\nSkip wait BACK\nEndIf\n"
+    )
+    return "Ctrl-C at a question", ask(m, name, hdf, script, "ctrl+c")
+
+
+def low_reserve(m, name, hdf, indexing_on, share, script):
+    """A directory with a large index on a volume with free reserved blocks
+    for share of its leaves; script has to leave the volume writable."""
+    m.boot(
+        name + "-fill",
+        hdf,
+        indexing_on
+        + "MakeDir PFS0:big\n"
+        + "".join(
+            f'Echo "" >PFS0:big/file-{k * 7919 % 10000:04}-abcdefghijk\n'
+            for k in range(700)
+        )
+        + 'Filenote PFS0:big/#? "{}" QUIET\n'.format("x" * 78)
+        + "OUT:pfsdoctor PFS0: CHECK NONINTERACTIVE >OUT:check.txt\n",
+    )
+    img = Image(hdf)
+    leaves = len(img.chain(img.lookup("big")))
+    keep = int(leaves * share)
+    free = [
+        b
+        for b in range(img.firstreserved, img.lastreserved + 1, img.rescluster)
+        if img.is_free(b)
+    ]
+    off = img.base + ROOTBLOCK * img.secsize + 60
+    img.close()
+    for b in free[keep:]:
+        reserved_bit(hdf, b, False)
+    with open(hdf, "r+b") as f:
+        f.seek(off)
+        f.write(struct.pack(">I", keep))
+    out = m.boot(
+        name,
+        hdf,
+        script
+        + "Echo after >PFS0:after\nType PFS0:after >OUT:after.txt\n"
+        + DOCTOR
+        + 'List PFS0:big FILES LFORMAT "%n" >OUT:big.txt\n'
+        + 'List PFS0:big DIRS LFORMAT "%n" >OUT:bigdirs.txt\n',
+        keys="super+v",
+    )
+    errs = []
+    if not 30 < keep < leaves:
+        errs.append(f"{keep} free blocks do not test {leaves} blocks")
+    if text(out / "after.txt").strip() != "after":
+        errs.append("a file created afterwards is not there")
+    errs += [
+        "CHECK: " + ln
+        for ln in lines(out / "check1.txt", "ERROR:")
+        if "reserved blocks not used but allocated" not in ln
+    ]
+    errs += ["second CHECK: " + ln for ln in lines(out / "check2.txt", "ERROR:")]
+    if "Checking rootblock" not in text(out / "check2.txt"):
+        errs.append("pfsdoctor did not run for check2.txt")
+    return f"{leaves} blocks in /big, {keep} reserved blocks free", out, errs
+
+
+def index_off_low(m, name, hdf, indexing_on):
+    """Every leaf is copied when the index goes, more than there are free blocks."""
+    what, out, errs = low_reserve(
+        m, name, hdf, indexing_on, 0.5, "OUT:setindexing PFS0: OFF >OUT:off.txt\n"
+    )
+    if "indexes removed" not in text(out / "off.txt"):
+        errs.append("OFF: " + text(out / "off.txt").strip().split("\n")[-1])
+    if len(text(out / "big.txt").split()) != 700:
+        errs.append("files of /big lost")
+    img = Image(hdf)
+    if img.options & MODE_INDEXING:
+        errs.append("indexing is still on")
+    left = [bn for _, bn, _ in img.chain(img.lookup("big")) if u16(img.reserved(bn), 2)]
+    if left:
+        errs.append(f"{len(left)} blocks of /big still belong to an index")
+    img.close()
+    return what + ", OFF", errs
+
+
+def index_disk_full(m, name, hdf, indexing_on):
+    """New directories until the volume is full, then room by deletes."""
+    what, out, errs = low_reserve(
+        m,
+        name,
+        hdf,
+        indexing_on,
+        0.35,
+        "".join(f"MakeDir PFS0:big/dir-{k} >OUT:full-{k}.txt\n" for k in range(30))
+        + "Delete PFS0:big/file-#? QUIET >OUT:delete.txt\n",
+    )
+    said = [text(out / f"full-{k}.txt") for k in range(30)]
+    if "full" not in said[-1].lower():
+        errs.append(f"the volume did not get full: {said[-1].strip()!r}")
+    if "dir-0" not in text(out / "bigdirs.txt").split():
+        errs.append("the new directories are not listed")
+    if text(out / "big.txt").split():
+        errs.append("a delete failed: " + text(out / "delete.txt").strip())
+    return what + ", new directories until it is full, deletes", errs
+
+
 SCENARIOS = [
     {"name": "clean"},
     {"name": "powercut", "powercut": True},
@@ -517,7 +661,7 @@ SCENARIOS = [
         "error": "Extension block has wrong id",
         "fixed": "with backup",
         "same": deleted,
-        "requester": True,
+        "keys": "super+v",
     },
     {
         "name": "extension-id-uncommitted",
@@ -525,7 +669,7 @@ SCENARIOS = [
         "error": "Extension block has wrong id",
         "fixed": "with backup",
         "same": superindex,
-        "requester": True,
+        "keys": "super+v",
         "largefile": True,
     },
     {
@@ -534,7 +678,7 @@ SCENARIOS = [
         "error": "Extension block has wrong id",
         "fixed": "with backup",
         "same": deleted,
-        "requester": True,
+        "keys": "super+v",
     },
     {
         "name": "extension-id-lost-update",
@@ -542,7 +686,7 @@ SCENARIOS = [
         "error": "Extension block has wrong id",
         "fixed": "with backup",
         "same": superindex,
-        "requester": True,
+        "keys": "super+v",
         "largefile": True,
     },
     {
@@ -617,6 +761,20 @@ SCENARIOS = [
         "fixed": "Delfile anode",
         "largefile": True,
     },
+    {"name": "question-no-input", "run": question_no_input},
+    {"name": "question-ctrl-c", "run": question_ctrl_c},
+    {
+        "name": "index-off-low",
+        "run": index_off_low,
+        "indexing": True,
+        "normal": True,
+    },
+    {
+        "name": "index-disk-full",
+        "run": index_disk_full,
+        "indexing": True,
+        "normal": True,
+    },
 ]
 
 
@@ -637,20 +795,19 @@ class Machine:
                 "kickstart_ext_rom_file={}".format(os.environ["AMIGA_KICKSTART_EXT"])
             )
 
-    def boot(self, name, hdf, script, kill=False, requester=False):
+    def boot(self, name, hdf, script, kill=False, keys=None):
         """Boots the system with hdf on ide0, runs script and returns OUT:.
-        The emulator gets SIGTERM, with kill SIGKILL, as at a power cut. With
-        requester a requester is
-        expected: when OUT: does not change for a while it gets left Amiga V.
+        The emulator gets SIGTERM, with kill SIGKILL, as at a power cut. keys
+        are pressed when OUT: does not change for a while.
         A boot that stops before its Startup-Sequence, as the emulator on a
         busy host at times does, runs once more."""
         try:
-            return self.boot_once(name, hdf, script, kill, requester)
+            return self.boot_once(name, hdf, script, kill, keys)
         except BootStalled as e:
             print(f"{e}, once more", flush=True)
-            return self.boot_once(name, hdf, script, kill, requester)
+            return self.boot_once(name, hdf, script, kill, keys)
 
-    def boot_once(self, name, hdf, script, kill, requester):
+    def boot_once(self, name, hdf, script, kill, keys):
         d = self.work / name
         shutil.rmtree(d, ignore_errors=True)
         out = d / "out"
@@ -721,7 +878,7 @@ class Machine:
                 start_new_session=True,
             )
         t0 = time.time()
-        seen, keyed = None, t0
+        seen, keyed, self.pressed = None, t0, 0
         while (
             not (out / "done").exists()
             and time.time() - t0 < self.limit
@@ -731,14 +888,11 @@ class Machine:
             now = sorted((f.name, f.stat().st_size) for f in out.iterdir())
             if now != seen:
                 seen, keyed = now, time.time()
-            elif requester and time.time() - keyed > 15:
+            elif keys and time.time() - keyed > 15:
                 keyed = time.time()
-                subprocess.run(
-                    ["xdotool", "key", "super+v"], env=self.x11(d), check=False
-                )
-                print(
-                    f"{name}: no output for a while, answered a requester", flush=True
-                )
+                self.pressed += 1
+                subprocess.run(["xdotool", "key", keys], env=self.x11(d), check=False)
+                print(f"{name}: no output for a while, pressed {keys}", flush=True)
         took = time.time() - t0
         if not (out / "done").exists():
             self.screenshot(d, out / "screen.png")
@@ -847,6 +1001,8 @@ def run(m, sc, base, work, indexing_on):
     """Runs one scenario; returns what was damaged and what went wrong."""
     hdf = work / (sc["name"] + ".hdf")
     shutil.copyfile(base, hdf)
+    if sc.get("run"):
+        return sc["run"](m, sc["name"], hdf, indexing_on)
     errs = []
     if sc.get("indexing"):
         on = m.boot(sc["name"] + "-on", hdf, indexing_on)
@@ -862,7 +1018,7 @@ def run(m, sc, base, work, indexing_on):
     else:
         what = sc["damage"](hdf) if sc.get("damage") else "nothing"
     what, lost = what if isinstance(what, tuple) else (what, set())
-    out = m.boot(sc["name"], hdf, DOCTOR + LIST, requester=sc.get("requester", False))
+    out = m.boot(sc["name"], hdf, DOCTOR + LIST, keys=sc.get("keys"))
     check1, repair = (
         lines(out / "check1.txt", "ERROR:"),
         lines(out / "repair.txt", "FIXED:"),
@@ -952,7 +1108,7 @@ def main():
     scenarios = [
         sc
         for sc in SCENARIOS
-        if (a.largefile or not sc.get("largefile"))
+        if not sc.get("normal" if a.largefile else "largefile")
         and (a.setindexing or not sc.get("indexing"))
     ]
     names = [sc["name"] for sc in scenarios]
