@@ -1069,6 +1069,13 @@ struct anodewalk
 	ULONG steps;	/* set to 0 */
 };
 
+/* an entry a listing has shown that moved in front of its position */
+struct movedentry
+{
+	struct movedentry *next;
+	ULONG anode;	/* of the entry */
+};
+
 typedef struct lockentry
 {
 	listentry_t le;
@@ -1079,6 +1086,7 @@ typedef struct lockentry
 	ULONG               nextdirblocknr;     // for flushed block only.. (dir/vollock only)
 	ULONG               nextdirblockoffset;
 	SIPTR               nexterror;          // deferred enumeration I/O failure
+	struct movedentry  *moved;              // entries not to be listed again
 } lockentry_t;
 
 // *lock -> *fileentry

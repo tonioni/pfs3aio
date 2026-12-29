@@ -29,6 +29,7 @@ BOOL FetchObject(ULONG diranodenr, ULONG target, union objectinfo *result, SIPTR
 
 BOOL ExamineFile(listentry_t * , struct FileInfoBlock * , FSIZE * , SIPTR * , globaldata * );
 
+void FreeMoved(lockentry_t * , globaldata * );
 BOOL ExamineNextFile(lockentry_t * , struct FileInfoBlock * , FSIZE * , SIPTR * , globaldata * );
 
 void GetNextEntry(lockentry_t * , globaldata * );

@@ -65,7 +65,7 @@ sys.path.insert(0, TESTS)
 import largefile64 as L  # noqa: E402
 from hardlink import make_link  # noqa: E402
 from manylinks import Volume  # noqa: E402
-from pfs3img import IX_PLAIN, IXT_LEAF, IXT_ROOT, Image, MODE_INDEXING, name_hash, u32  # noqa: E402
+from pfs3img import IX_PLAIN, IXT_LEAF, IXT_ROOT, Image, MODE_INDEXING, MODE_SUPERINDEX, name_hash, u32  # noqa: E402
 
 check = L.check
 ACTION_EXAMINE_OBJECT, ACTION_EXAMINE_NEXT, ACTION_SET_COMMENT = 23, 24, 28
@@ -819,6 +819,11 @@ def low_moves(b, image):
         image_check(image, ["M1", "M2"], "small volume, renames")
 
 
+def anode_copies(image):
+    """Blocks a changed anode copies: its own and those of the index above."""
+    return image_get(image, lambda img: 3 if img.options & MODE_SUPERINDEX else 2)
+
+
 def low_tree(b, image):
     """A large directory moved to another parent, by a rename or by the delete
     of the original of a hard link, with fewer blocks free than it has."""
@@ -854,8 +859,8 @@ def low_tree(b, image):
     if not check("low tree: the volume takes the update", flushed(b), True):
         return
     check("low tree: a file after it", v.put("/after", b"x"), "ok")
-    # just over what the handler asks for, three for each block and the limit
-    empty_reserved(b, v, 2 * n + (40 if indexed else 20))
+    # just over what the handler asks for, the block and its anode blocks for each and the limit
+    empty_reserved(b, v, anode_copies(image) * n + (40 if indexed else 20))
     check("low tree: move with room", v.rename(v.root, "R", to, "R"), "ok")
     check("low tree: delete of the original with room", v.delete(v.root, "H"), "ok")
     if not check("low tree: the volume takes the moves", flushed(b), True):
@@ -895,7 +900,7 @@ def low_links(b, image):
     check("low links: a small directory with a link is deleted", v.delete(v.root, "SMALL"), "ok")
     if not check("low links: the volume takes the update", flushed(b), True):
         return
-    empty_reserved(b, v, 2 * count + 10)
+    empty_reserved(b, v, anode_copies(image) * count + 10)
     check("low links: move with room", v.rename(v.root, "M", to, "M"), "ok")
     b.flush_volume()
     check("low links: delete of the original with room", v.delete(v.root, "N"), "ok")
@@ -904,6 +909,79 @@ def low_links(b, image):
     check("low links: links left", len(b.list_dir_path("/LINKS")), 2 * count)
     wrong = [i for i in range(count) for name in "MN" if b.read_file("/LINKS/%s%d" % (name, i), 1, 0) != name.encode()]
     check("low links: links with other contents", wrong, [])
+
+
+def comment_listed(b, image):
+    """Every file gets a long comment as soon as a listing shows it. Its entry
+    may move behind the position, but is listed once, by two listings at
+    different positions."""
+    v = Volume(b)
+    nm = Names(12)
+    names = {}
+    for d, arg in (("OLD", 3), ("NEW", 1)):
+        if "off" not in image:
+            indexing_packet(b, arg)
+        b.free_lock(b.create_dir(v.root, d)[0])
+        names[d] = [nm.new() for _ in range(300)]
+        check("comments: create in " + d, [f for f in names[d] if v.put("/%s/%s" % (d, f), b"") != "ok"], [])
+    b.flush_volume()
+    for d in names:
+        ls, late, lock = Lister(b, d), Lister(b, d), b.locate(0, d)[0]
+        listed, second, failed = [], [], 0
+        while True:
+            name, err = ls.next()
+            if name is None:
+                break
+            listed.append(name)
+            if len(listed) % 2:
+                second.append(late.next()[0])
+            failed += not set_comment(b, lock, name, "c" * 75)
+        check("comments: %s, listing ends with %d" % (d, ERROR_NO_MORE_ENTRIES), err, ERROR_NO_MORE_ENTRIES)
+        while True:
+            name, err = late.next()
+            if name is None:
+                break
+            second.append(name)
+        check("comments: %s, comments not set" % d, failed, 0)
+        for tag, got in (("listing", listed), ("late listing", second)):
+            check("comments: %s, %s, listed twice" % (d, tag), len(got) - len(set(got)), 0)
+            check("comments: %s, %s, not listed" % (d, tag), sorted(set(names[d]) - set(got))[:3], [])
+        ls.close()
+        late.close()
+        b.free_lock(lock)
+        again = [e["name"] for e in b.list_dir_path("/" + d)]
+        check("comments: %s, a new listing" % d, sorted(again), sorted(names[d]))
+    if "off" not in image:
+        comment_reindexed(b)
+
+
+def comment_reindexed(b):
+    """A directory half way through a reindex is listed. The files the listing
+    has yet to show get long comments, and it shows every one."""
+    v = Volume(b)
+    nm = Names(13)
+    indexing_packet(b, 3)
+    b.free_lock(b.create_dir(v.root, "HALF")[0])
+    names = [nm.new() for _ in range(400)]
+    check("comments: create in HALF", [f for f in names if v.put("/HALF/" + f, b"") != "ok"], [])
+    b.flush_volume()
+    indexing_packet(b, 1)
+    lock = b.locate(0, "HALF")[0]
+    check("comments: HALF, reindex steps", [indexing_packet(b, 4, lock) for _ in range(8)], [(True, 1)] * 8)
+    order = [e["name"] for e in b.list_dir_path("/HALF")]
+    ls = Lister(b, "HALF")
+    listed = [ls.next()[0] for _ in range(300)]
+    check("comments: HALF, comments not set", [f for f in order[320:] if not set_comment(b, lock, f, "c" * 75)], [])
+    while (name := ls.next()[0]) is not None:
+        listed.append(name)
+    ls.close()
+    check("comments: HALF, listed twice", len(listed) - len(set(listed)), 0)
+    check("comments: HALF, not listed", len(set(names) - set(listed)), 0)
+    check("comments: HALF, reindex", reindex_steps(b, lock), (True, 0))
+    b.free_lock(lock)
+    check("comments: HALF, a new listing", sorted(e["name"] for e in b.list_dir_path("/HALF")), sorted(names))
+    d = listed_dir(b, v, "HALF")
+    d.lookups("comments: reindexed", [nm.new() for _ in range(50)])
 
 
 def low_reserve(tmp, driver, child_run):
@@ -934,6 +1012,10 @@ def low_reserve(tmp, driver, child_run):
     links = os.path.join(tmp, "links.hdf")
     make_image(links, driver, 512)
     check("low links", child_run("low links", links), 0)
+    for name in ("comments", "commentsoff"):
+        comments = os.path.join(tmp, name + ".hdf")
+        make_image(comments, driver, 512)
+        check(name, child_run("comments", comments), 0)
     make_image(tiny, driver, 512, "500K")
     check("small volume", child_run("low small", tiny), 0)
     for size, seed in (("600K", 1), ("600K", 2), ("1100K", 3), ("1100K", 4)):
@@ -1208,6 +1290,8 @@ def child(a, driver):
             # closing a bridge whose flush was refused can crash the emulator
             sys.stdout.flush()
             os._exit(1 if L.failed else 0)
+        elif a.phase == "comments":
+            comment_listed(b, a.image)
         elif a.phase.startswith("low "):
             {"low drop": low_drop, "low add": low_add, "low split": low_split, "low off": low_off,
              "low steps": low_steps, "low small": small, "low moves": low_moves, "low tree": low_tree, "low links": low_links}[a.phase](b, a.image)
@@ -1313,12 +1397,13 @@ def main():
             cmd.append("--debug")
         return subprocess.run(cmd).returncode
 
+    large = bool(image_get(image, lambda img: img.options) & MODE_LARGEFILE)
     check("use", child_run("use", image), 0)
     check("reread", child_run("reread", image), 0)
 
-    # large files are a flag of their own: off after the switch on, switched on later
+    # large files are a flag of their own: as formatted after the switch on, switched on later
     img = Image(image)
-    check("PFS\\3 without large files after the switch on", bool(img.options & MODE_LARGEFILE), False)
+    check("PFS\\3 with large files only as formatted", bool(img.options & MODE_LARGEFILE), large)
     img.close()
     check("large files", child_run("largefile", image), 0)
     img = Image(image)
@@ -1401,7 +1486,9 @@ def main():
     # mount at all.
     lost = os.path.join(tmp, "lostext.hdf") if a.blocksize == 512 else None
     if lost:
-        lost_extension_check(image, lost, child_run)
+        # the super index is in the extension: without it no anode is found
+        if not image_get(image, lambda img: img.options) & MODE_SUPERINDEX:
+            lost_extension_check(image, lost, child_run)
 
     if a.blocksize == 512:
         low_reserve(tmp, driver, child_run)
