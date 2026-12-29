@@ -5453,9 +5453,7 @@ BOOL IxIdle(globaldata *g)
 	}
 	if (dir != volume->reindexdir)
 	{
-		/* index blocks are split half full under a full root block, and
-		 * the leaves take about a third more blocks than the chain */
-		limit = (ULONG)IxMax(g) * IxMax(g) * 3 / 8;
+		limit = IX_MAXCHAIN(IxMax(g));
 		blocks = IxChainBlocks(dir, limit, g);
 		if (blocks > limit)
 		{

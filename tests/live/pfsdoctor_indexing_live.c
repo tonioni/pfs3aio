@@ -70,6 +70,7 @@ struct ixnode {
 #define IXT_META(t) ((t) >= IXT_ROOT)
 #define IX_INDEX(b) ((b)->ownanode)
 #define IX_ISMETA(b) (IXT_META((b)->not_used) && !*(UWORD *)(b)->entries)
+#define IX_MAXCHAIN(max) ((ULONG)(max) * (max) * 3 / 8)
 #define NEXTENTRY(de) ((struct direntry*)((UBYTE*)(de) + (de)->next))
 #define FIRSTENTRY(blok) ((struct direntry*)((blok)->data->entries))
 

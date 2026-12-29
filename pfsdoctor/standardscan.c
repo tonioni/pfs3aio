@@ -1986,10 +1986,10 @@ static bool LoadDirNode(uint32 nr, UWORD tag, uint32 mainanodenr, uint32 max, ui
  * the index, an index block or a root block over index blocks, with items
  * sorted by key. Each item names a leaf (tag IXT_LEAF) whose entries are
  * sorted by hash within the range of the item. The chain holds every block
- * the index names, and every block of it but the first is one of them. A directory without an index has blocks with tag 0, and leaves
- * and index or root blocks that an unfinished reindex left. An
- * index or root block written before indexing was last switched on
- * (index_epoch) is not valid.
+ * the index names, and every block of it but the first is one of them. A
+ * directory without an index has blocks with tag 0, and leaves and index or
+ * root blocks that an unfinished reindex left. An index or root block written
+ * before indexing was last switched on (index_epoch) is not valid.
  * Repair drops the index: the first block names none, and the index, root
  * and leaf blocks become blocks with tag 0, which the handler scans as
  * before. RelinkIndex ran before it and put back what the chain had lost.
@@ -2147,7 +2147,7 @@ static error_t CheckIndex(uint32 mainanodenr)
 	/* no valid index: an error in check, else the handler indexes it unless too long */
 	if (nblocks)
 		CountIndex(nblocks + 1, !valid && mode != repair ? IXS_ERROR :
-			nblocks > max * max * 3 / 8 ? IXS_TOOLARGE : IXS_NONE);
+			nblocks > IX_MAXCHAIN(max) ? IXS_TOOLARGE : IXS_NONE);
 	if (valid)
 		goto done;
 	if (mode != repair)
