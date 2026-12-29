@@ -358,6 +358,15 @@ A scenario passes when:
 | `dirblock-id`, `dirblock-head` | id of the second or the first dirblock of a directory cleared | only the files of that block are gone |
 | `filesize-high`, `deldir-filesize-high` | bits 32 to 47 of a file size, in its directory entry or its deldir entry, no longer match its blocks; large file only | only that file is gone |
 
+These scenarios test something else than a repair:
+
+| Scenario | What it does | Passes when |
+|---|---|---|
+| `question-no-input` | `REPAIR` of a volume without a rootblock asks, with input from `NIL:` | it ends as a cancel and the rootblock is not written |
+| `question-ctrl-c` | the same question in a shell window, Ctrl-C pressed there | the same |
+| `index-off-low` | `setindexing OFF` with half as many free reserved blocks as the directory has blocks; normal volume only | no index and no file lost, and a new file can be written |
+| `index-disk-full` | new directories in an indexed directory until the disk is full, then deletes; normal volume only | disk full is reported, the deletes work and a new file can be written |
+
 A damaged rootblock extension makes the handler show requesters at mount. The runner answers them with left Amiga V through `xdotool` when the output stops.
 
 ### Output and options
