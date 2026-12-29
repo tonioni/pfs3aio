@@ -2194,17 +2194,20 @@ static void RelinkIndex(uint32 mainanodenr)
 	struct ixnode *n;
 	uint32 ptr, epoch, max, guard, i, j, nindex, count = 0, *nrs = NULL, *sorted = NULL, *hit;
 	UBYTE *met = NULL;
-	bool linked = false;
+	bool linked = false, nomem = true;
 
 	if (!(blk.data = pfscalloc(1, SIZEOF_RESBLOCK)))
-		return;
+		goto done;
 	blk.mode = check;
 	n = (struct ixnode *)blk.data->entries;
 	epoch = rext.data ? rext.data->index_epoch : rbl->datestamp + 1;
 	max = (SIZEOF_RESBLOCK - offsetof(dirblock_t, entries) - sizeof(struct ixnode)) / sizeof(struct ixitem);
 	if (!GetAnode(&tail, mainanodenr, false) || volume.getblock((cachedblock_t *)&blk, tail.blocknr) ||
 		blk.data->not_used || !(ptr = IX_INDEX(blk.data)))
+	{
+		nomem = false;
 		goto done;
+	}
 
 	/* the root block, the index blocks, then their leaves */
 	nindex = LoadDirNode(ptr, IXT_ROOT, mainanodenr, max, epoch, &blk) ? n->count : 0;
@@ -2222,6 +2225,7 @@ static void RelinkIndex(uint32 mainanodenr)
 	met = pfscalloc(count, 1);
 	if (!sorted || !met)
 		goto done;
+	nomem = false;
 	memcpy(sorted, nrs, count * sizeof(uint32));
 	qsort(sorted, count, sizeof(uint32), CmpAnode);
 	for (guard = MaxAnodeChain(); tail.next; tail = node)
@@ -2251,6 +2255,8 @@ static void RelinkIndex(uint32 mainanodenr)
 		fixedfileerror("Directory blocks of the index put back into the chain");
 
 done:
+	if (nomem)
+		addfileerror("Out of memory, blocks only the index names are not put back");
 	pfsfree(blk.data);
 	pfsfree(nrs);
 	pfsfree(sorted);
