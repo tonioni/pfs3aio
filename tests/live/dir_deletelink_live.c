@@ -25,6 +25,7 @@
  *  - Promoting a DIRECTORY also sets the new parent in its dirblocks:
  *    SetDirParent(directory anode, new directory); a failure of
  *    SetDirParent or of UpdateLinkDir fails the call (-1, metadata_error).
+ *  - Too few free reserved blocks for that: -2 with nothing changed.
  *  - Promoting a FILE never calls SetDirParent.
  */
 #include <stdio.h>
@@ -124,6 +125,10 @@ static BOOL UpdateLinkDir(struct direntry *o, ULONG newdiran, globaldata *g)
 { (void)g; ucalls++; uld_entry = o; uld_dir = newdiran; return uld_ok; }
 static BOOL SetDirParent(ULONG dirnodenr, ULONG parentnr, globaldata *g)
 { (void)g; dcalls++; sdp_node = dirnodenr; sdp_parent = parentnr; return sdp_ok; }
+
+/* the free reserved blocks suffice */
+static int room = 1;
+static LONG RoomToMove(struct direntry *object, globaldata *g) { (void)object; (void)g; return room ? 0 : -2; }
 
 /* state of a walk along an anode chain, as in anodes_protos.h */
 struct anodewalk { ULONG mark; ULONG steps; };
@@ -313,6 +318,12 @@ static void test_remaplinks(void)
 	check(rc == -1 && vol.metadata_error && dcalls == 1, "RemapLinks: a failing SetDirParent fails the call and flags the metadata");
 	rc = remap(ST_USERDIR, 0, 1);
 	check(rc == -1 && vol.metadata_error, "RemapLinks: a failing UpdateLinkDir fails the call and flags the metadata (directory)");
+
+	room = 0;
+	rc = remap(ST_USERDIR, 1, 1);
+	check(rc == -2 && !vol.metadata_error && dcalls == 0 && deletes == 0 && modifies == 0 && nfreed == 0,
+		"RemapLinks: no room to move the object: -2, nothing changed");
+	room = 1;
 
 	/* promoted file: SetDirParent has nothing to do */
 	for (i = 0; i < 2; i++) {
