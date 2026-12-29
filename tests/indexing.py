@@ -511,7 +511,7 @@ def reread(b, tag):
 
 
 def set_largefile(b):
-    """ACTION_SET_LARGEFILE on PFS\\3: large files are independent of hashing."""
+    """ACTION_SET_LARGEFILE on PFS\\3: large files are independent of indexing."""
     with b._lock:
         b.launcher.send_packet(b.state, ACTION_SET_LARGEFILE, [ID_PFS2_DISK, 1])
         r = b._run_until_replies()
@@ -1167,7 +1167,7 @@ def reindex_half(b):
 
 def switch_off(b):
     """The index of N2 and of the root dropped, N1 keeps its index blocks;
-    then hashing off."""
+    then indexing off."""
     v = Volume(b)
     lock, _ = b.locate(0, "N2")
     check("off: N2 index dropped", indexing_packet(b, 2, lock), (True, 1))
@@ -1181,7 +1181,7 @@ def switch_off(b):
 
 
 def old_renames(b):
-    """Hashing off, files of N1, whose first block still
+    """Indexing off, files of N1, whose first block still
     names its index, in place: the names no longer match the tags of their
     blocks, the index blocks stay empty."""
     v = Volume(b)

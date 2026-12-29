@@ -2517,7 +2517,7 @@ static SIPTR dd_SetFileSize(struct DosPacket *pkt, globaldata *g)
  */
 static SIPTR dd_SetLargeFile(struct DosPacket *pkt, globaldata *g)
 {
-	// ACTION_SET_LONGFILE 2223
+	// ACTION_SET_LARGEFILE 2223
 	// ARG1 = MODE_PFS2_DISK
 	// ARG2 = 1 = enable
 	// RES1 = success

@@ -1122,31 +1122,6 @@ ULONG AllocReservedBlock (globaldata *g)
   EXIT("AllocReservedBlock");
 }
 
-
-#if 0
-/*
- * Allocates a reserved block while keeping at least 
- * RESERVED_BUFFER reserved blocks free
- */
-ULONG AllocReservedBlockSave (globaldata *g)
-{
-  ULONG free = g->rootblock->reserved_free;
-  ULONG blocknr;
-
-	/* dirty blocks claim two blocks, so */
-	if (free + g->blocks_dirty < RESERVED_BUFFER)
-		return NULL;
-
-	if (!(blocknr = AllocReservedBlock(g)))
-	{
-		UpdateDisk(g);
-		blocknr = AllocReservedBlock(g);
-	}
-
-	return blocknr;
-}
-#endif
-
 /* Bitmap word and bit (*mask) of reserved block blocknr, NULL if none
  */
 static ULONG *ReservedBit (ULONG blocknr, ULONG *mask, globaldata *g)

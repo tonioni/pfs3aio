@@ -401,8 +401,8 @@ The image is formatted as PFS\1 (PFS\2 with `--blocksize 4096`) and `ACTION_SET_
 - The PFS\3 volume has no large files until `ACTION_SET_LARGEFILE` switches them on, and it then mounts again with both options. `--other`, a build without large files, does not mount it then and leaves it unchanged.
 - A PFS\1 (PFS\2) image formatted by `--other` is used without tags or an index, then `ACTION_SET_INDEXING` switches it to PFS\3. One first block has an index pointer that names its own second block. Old and new names are found before and after a new mount, the new directory gets an index, and `--other` adds and renames files in it.
 - The old directory of that image, which got no index at the switch on, is reindexed with `ACTION_SET_INDEXING` 4 step by step. A listing past its first block holds the reindex off, also after lookups in another directory that can flush its block from the cache, a lock on a moved file still names it, files are created and deleted between the steps, and in the end the directory has an index and every name is found. A copy taken half way has no index pointer, finds every name and is reindexed anew.
-- Switched off after the index of one new directory was dropped, the image is PFS\1 (PFS\2) again, and the other new directory keeps its index blocks. `--other` renames a quarter of its files in place, and once hashing is on again every name is found, as the old index is not used.
-- The same works with no update in between. A new directory gets an index, hashing goes off, every file of it is renamed in place, hashing goes on, and every name is found.
+- Switched off after the index of one new directory was dropped, the image is PFS\1 (PFS\2) again, and the other new directory keeps its index blocks. `--other` renames a quarter of its files in place, and once indexing is on again every name is found, as the old index is not used.
+- The same works with no update in between. A new directory gets an index, indexing goes off, every file of it is renamed in place, indexing goes on, and every name is found.
 
 `.github/workflows/blackbox-test.yml` runs both as jobs of their own.
 
