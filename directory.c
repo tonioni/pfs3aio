@@ -4677,7 +4677,7 @@ static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *
 	/* no usable index: the chain is scanned, any block takes any name */
 	{
 		ULONG previous;
-		UWORD blocks = 0;
+		ULONG blocks = 0;
 		struct anodewalk walk;
 
 		if (IxAnchor(head, g))
