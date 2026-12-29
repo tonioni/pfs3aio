@@ -20,6 +20,7 @@ $(TOOLS): %: %.o
 %.o: %.c makefile versions.h
 	$(CC) $(CFLAGS) -I. -c -o $@ $<
 
+$(TOOLS:=.o) pfsformat.o: ../pfs3packets.h
 setdeldir.o: ../blocks.h
 pfsformat.o: ../pfs3disk.h
 

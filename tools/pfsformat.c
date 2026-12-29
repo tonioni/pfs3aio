@@ -25,10 +25,7 @@
 #define RESERVED 7
 #define NOINDEXING 8
 
-#define ACTION_SET_DELDIR 2221
-#define ACTION_SET_FNSIZE 2222
-#define ACTION_SET_INDEXING 2224
-#define ACTION_PFS_FORMAT 2225
+#include "../pfs3packets.h"
 #define ID_PFS2_DISK (0x50465302L)	/* 'PFS\2' */
 /* the reserved area is at most 4096 + 255 * 8192 blocks of 4 KiB */
 #define MAXRESERVEDKIB (8176 * 1024)

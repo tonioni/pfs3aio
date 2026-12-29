@@ -251,23 +251,7 @@ int stcu_d(char *out, unsigned int val);
 /* New actions (packets)                                                    */
 /****************************************************************************/
 
-#define ACTION_KILL_EMPTY 3000
-#define ACTION_SLEEP 2200
-#define ACTION_UPDATE_ANODE 2201
-#define ACTION_PFS2_INFO 2202
-#define ACTION_PFS2_CONFIG 2203
-#define ACTION_REMOVE_DIRENTRY 2204
-//#if ROLLOVER
-#define ACTION_CREATE_ROLLOVER 2205
-#define ACTION_SET_ROLLOVER 2206
-#define ACTION_IS_PFS2 2211
-#define ACTION_ADD_IDLE_SIGNAL 2220
-#define ACTION_SET_DELDIR 2221
-#define ACTION_SET_FNSIZE 2222
-#define ACTION_SET_LARGEFILE 2223
-#define ACTION_SET_INDEXING 2224
-#define ACTION_PFS_FORMAT 2225
-//#endif
+#include "pfs3packets.h"
 
 /****************************************************************************/
 /* muFS related defines                                                     */
@@ -384,7 +368,7 @@ struct rolloverinfo
 #define TBF_BLOCKNR 0
 #define TBF_SIZE 1
 
-/* buffer for AllocReservedBlockSave */
+/* reserved blocks a check for enough of them leaves over */
 #define RESERVED_BUFFER 10
 
 /* free reserved blocks at which nothing new is taken: a packet and its

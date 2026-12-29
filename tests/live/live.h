@@ -93,19 +93,7 @@ typedef int BOOL;
 #define ACTION_REMOVE_NOTIFY 4098
 #define ACTION_SERIALIZE_DISK 4200
 
-/* the handler's own packets, as in struct.h */
-#define ACTION_SLEEP 2200
-#define ACTION_REMOVE_DIRENTRY 2204
-#define ACTION_CREATE_ROLLOVER 2205
-#define ACTION_SET_ROLLOVER 2206
-#define ACTION_IS_PFS2 2211
-#define ACTION_ADD_IDLE_SIGNAL 2220
-#define ACTION_SET_DELDIR 2221
-#define ACTION_SET_FNSIZE 2222
-#define ACTION_SET_LARGEFILE 2223
-#define ACTION_SET_INDEXING 2224
-#define ACTION_PFS_FORMAT 2225
-#define ACTION_KILL_EMPTY 3000
+#include "pfs3packets.h"
 
 static int fails;
 #define CHECK(cond, ...) do { if (!(cond)) { fails++; printf("  FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
