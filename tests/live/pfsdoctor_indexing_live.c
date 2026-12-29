@@ -1,5 +1,5 @@
 /* LIVE @src pfsdoctor/standardscan.c @func NameHash @func CmpAnode @func LoadDirNode @func CheckIndex @func CountIndex
- * @func ShowIndexStats
+ * @func ShowIndexStats @func DirEntryFits
  *
  * CheckIndex on an indexed directory (PFS\3, a B+tree on the name hash)
  * built in memory: a first block, an index block or a root block over index
@@ -15,6 +15,9 @@
  *    twice, a first block with a tag: reported; repair drops the index (the
  *    first block no longer names it), every block gets tag 0, and a second
  *    pass is clean;
+ *  - a full leaf whose last entry leads past the end of the block, or has a
+ *    name that does: no valid index, and nothing outside the block is read
+ *    (each buffer of CheckIndex ends at an unmapped page);
  *  - what the handler leaves and takes as valid: an empty block with tag 0
  *    in the chain of an index (a merged leaf or an index block it could not
  *    free), an empty leaf in the index, an index block without items, and
@@ -36,6 +39,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <sys/mman.h>
 
 typedef uint32_t ULONG; typedef int32_t LONG; typedef uint16_t UWORD; typedef int16_t WORD;
 typedef uint8_t UBYTE; typedef int8_t BYTE; typedef uint32_t uint32; typedef uint8_t uint8;
@@ -117,8 +123,46 @@ static struct { ULONG numdirs; } stats;
 static char objectname[64];
 static void GetObjectName(void) { strcpy(objectname, "/d"); }
 static uint32 MaxAnodeChain(void) { return 1000; }
-static void *pfscalloc(size_t n, size_t s) { return calloc(n, s); }
-static void pfsfree(void *p) { free(p); }
+/* buffers that end at an unmapped page: a read behind one faults */
+#define NBUF 16
+#define BUFROOM 0x10000
+static UBYTE *bufs;
+static void *bufof[NBUF];
+static sigjmp_buf fault;
+static void on_fault(int sig) { (void)sig; siglongjmp(fault, 1); }
+static void *pfscalloc(size_t n, size_t s)
+{
+	int i;
+
+	for (i = 0; i < NBUF && bufof[i]; i++)
+		;
+	if (i == NBUF || n * s > BUFROOM)
+		return NULL;
+	bufof[i] = bufs + (2 * i + 1) * BUFROOM - n * s;
+	return memset(bufof[i], 0, n * s);
+}
+static void pfsfree(void *p)
+{
+	int i;
+
+	for (i = 0; p && i < NBUF; i++)
+		if (bufof[i] == p)
+			bufof[i] = NULL;
+}
+static bool make_bufs(void)
+{
+	int i;
+
+	bufs = mmap(NULL, 2 * NBUF * BUFROOM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (bufs == MAP_FAILED)
+		return false;
+	for (i = 0; i < NBUF; i++)
+		if (mprotect(bufs + (2 * i + 1) * BUFROOM, BUFROOM, PROT_NONE))
+			return false;
+	signal(SIGSEGV, on_fault);
+	signal(SIGBUS, on_fault);
+	return true;
+}
 static void addfileerror(char *t, ...) { reports++; snprintf(last, sizeof last, "%s", t); }
 static void fixedfileerror(char *t, ...) { fixes++; snprintf(last, sizeof last, "%s", t); }
 static struct { ULONG index_epoch; } rextblk;
@@ -137,6 +181,7 @@ static void CountIndex(uint32 blocks, int state);
 #include "gen/NameHash.c"
 #include "gen/CmpAnode.c"
 #include "gen/LoadDirNode.c"
+#include "gen/DirEntryFits.c"
 #include "gen/CheckIndex.c"
 #include "gen/CountIndex.c"
 #include "gen/ShowIndexStats.c"
@@ -280,13 +325,37 @@ static const char *summary(bool done, ULONG options, uint32 multi, uint32 indexe
 	return out;
 }
 
-static void run(enum mode m)
+/* false if CheckIndex read outside a buffer */
+static bool run(enum mode m)
 {
 	mode = m;
 	reports = fixes = writes = 0;
 	memset(&ixstats, 0, sizeof ixstats);
 	out[0] = 0;
+	if (sigsetjmp(fault, 1))
+	{
+		memset(bufof, 0, sizeof bufof);
+		return false;
+	}
 	CheckIndex(5);
+	return true;
+}
+
+/* fills leaf 9 with its last name; the last entry */
+static struct direntry *fill_leaf(void)
+{
+	struct direntry *de = (struct direntry *)blk(9)->entries, *prev = de;
+	UBYTE *end = disk[9] + BLKSIZE;
+
+	for (; de->next; de = NEXTENTRY(de))
+		prev = de;
+	while ((UBYTE *)de + prev->next < end)
+	{
+		memcpy(de, prev, prev->next);
+		prev = de;
+		de = NEXTENTRY(de);
+	}
+	return prev;
 }
 
 /* reported in check, dropped by repair, then quiet */
@@ -294,7 +363,11 @@ static void expect_drop(const char *what)
 {
 	int i, tagged = 0;
 
-	run(check);
+	if (!run(check))
+	{
+		CHECK(0, "%s: check reads outside the block", what);
+		return;
+	}
 	CHECK(reports == 1 && writes == 0, "%s: check reports %d, writes %d, want 1, 0", what, reports, writes);
 	CHECK(ixstats.multi == 1 && ixstats.errors == 1 && !ixstats.indexed && said("index error"),
 		"%s: check counts %lu errors of %lu, says %s", what, (unsigned long)ixstats.errors,
@@ -322,6 +395,11 @@ int main(void)
 	struct direntry *de;
 	unsigned i;
 
+	if (!make_bufs())
+	{
+		printf("  FAIL: no memory for the buffers\n");
+		return 1;
+	}
 	for (i = 0; i < sizeof vec / sizeof vec[0]; i++)
 		CHECK(hashof(vec[i].name) == vec[i].h, "NameHash of name %u is %08lx", i, (unsigned long)hashof(vec[i].name));
 	make_names();
@@ -352,6 +430,16 @@ int main(void)
 	build_dir();
 	put(6, names[15]);
 	expect_drop("name outside its item");
+
+	/* a full leaf, then its last entry damaged */
+	build_dir();
+	fill_leaf();
+	CHECK(run(check) && reports == 0, "full leaf: check reports %d", reports);
+	fill_leaf()->next = 254;
+	expect_drop("leaf whose entries run past the block");
+	build_dir();
+	fill_leaf()->nlength = 255;
+	expect_drop("leaf with a name past the block");
 
 	build_dir();
 	nd(2)->item[2].key = keys[1];

@@ -121,6 +121,7 @@ static bool dd_CheckBlock(uint32 bloknr, int seqnr);
 static error_t RepairDirTree(void);
 static error_t RepairDir(struct direntry *de, c_dirblock_t *parent);
 static error_t CheckIndex(uint32 mainanodenr);
+static bool DirEntryFits(struct direntry *de, c_dirblock_t *blk);
 static void CountIndex(uint32 blocks, int state);
 static void ShowDiskOptions(void);
 static void ShowVolumeInfo(void);
@@ -2070,14 +2071,19 @@ static error_t CheckIndex(uint32 mainanodenr)
 				leaves[nleaves++] = ixi->item[i].anodenr;
 				first = true;
 				prev = 0;
-				for (de = FIRSTENTRY(&blk); de->next; de = NEXTENTRY(de))
+				for (de = FIRSTENTRY(&blk); DirEntryFits(de, &blk) && de->next; de = NEXTENTRY(de))
 				{
+					if (offsetof(struct direntry, startofname) + de->nlength > de->next)
+						break;
 					key = NameHash(&de->nlength);
 					if ((!first && key < prev) || (lohas && key < lo) || (inrange && key >= hi))
 						valid = false;
 					prev = key;
 					first = false;
 				}
+				/* an entry or its name runs past the end */
+				if (!DirEntryFits(de, &blk) || de->next)
+					valid = false;
 			}
 		}
 	}
