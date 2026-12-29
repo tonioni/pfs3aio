@@ -353,6 +353,8 @@ A scenario passes when:
 | `deldir-roving` | roving pointer behind the deldir blocks, size intact | |
 | `dir-loop` | last anode of a directory linked back to its first | |
 | `index-leaf` | indexing switched on, then the tag of a leaf of the index of a directory cleared, so the index no longer agrees with its blocks; with `--setindexing` only | `REPAIR` drops the index, no file is lost |
+| `index-chain-cut` | indexing switched on, then the next anode of the first leaf of a directory cleared, so its index names leaves outside its chain; with `--setindexing` only | `REPAIR` puts the leaves back at the end of the chain, no file is lost |
+| `index-chain-loop` | the same with the next anode of the second leaf leading back to the first | the same |
 | `dirblock-id`, `dirblock-head` | id of the second or the first dirblock of a directory cleared | only the files of that block are gone |
 | `filesize-high`, `deldir-filesize-high` | bits 32 to 47 of a file size, in its directory entry or its deldir entry, no longer match its blocks; large file only | only that file is gone |
 

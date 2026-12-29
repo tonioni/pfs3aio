@@ -27,12 +27,14 @@ The standard scan checks each directory after its entries (`RepairDir`), then ca
 | root block | anode leads to a block of this directory with tag `IXT_ROOT`, an empty entry list, at least one item, at most the maximum, keys rising from the second item on (the first key is not used), datestamp at least `index_epoch` |
 | index block | the same with tag `IXT_INDEX`; under a root block with more than one item it has items, and except under the first root item its first key is not below its root item and its second key is above it |
 | leaf | each item leads to a block of this directory with tag `IXT_LEAF`, named by one item only; its names are sorted by hash and inside the range of the item |
-| chain | every block behind the first is the index or root block, an index block of the root, a leaf of the index, or an empty block with tag 0 that the handler could not free yet |
+| chain | every block behind the first is the index or root block, an index block of the root, a leaf of the index, or an empty block with tag 0 that the handler could not free yet, and every block the index names is in the chain |
 | no index | every block behind the first has tag 0, or is a leaf or an index or root block that an unfinished reindex or a stopped drop left |
 
 ## Repair
 
-Repair drops the index: the first block names none, and every block of the chain gets tag 0. The handler then scans the directory and reindexes it on its own once the volume is idle; `setindexing VOLUME: REINDEX` makes the index at once. Emptied index and root blocks stay in the chain as empty directory blocks, and the handler frees them at an update.
+Before it checks the blocks of a directory, repair looks for blocks the index names that the chain does not reach, as after a cut chain, and links them behind the last block (`RelinkIndex`). They keep their files. Then it checks the index as above.
+
+Repair of an index that is not valid drops it: the first block names none, and every block of the chain gets tag 0. The handler then scans the directory and reindexes it on its own once the volume is idle; `setindexing VOLUME: REINDEX` makes the index at once. Emptied index and root blocks stay in the chain as empty directory blocks, and the handler frees them at an update.
 
 ## Messages
 
@@ -40,6 +42,7 @@ Repair drops the index: the first block names none, and every block of the chain
 |---|---|
 | check | `Directory index does not agree with the directory blocks` |
 | repair | `Directory index dropped, the directory is scanned` |
+| repair | `Directory blocks of the index put back into the chain` |
 | rootblock | `Indexed directories (MODE_INDEXING) and disk type PFS\3 do not match` |
 
 ## Summary
