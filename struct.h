@@ -34,7 +34,7 @@
  * volumedata->rblkextension added
  *
  * Revision 2.6  1995/11/07  17:28:46  Michiel
- * struct allocation_data: reservedtobefreed cache, rtbf_index, res_alert, tbf_resneed
+ * struct allocation_data: reservedtobefreed cache, rtbf_index, tbf_resneed
  * macros (IsUpdateNeeded, ReservedAreaIsLocked and limits)
  *
  * Revision 2.5  1995/10/20  10:12:38  Michiel
@@ -387,20 +387,25 @@ struct rolloverinfo
 /* buffer for AllocReservedBlockSave */
 #define RESERVED_BUFFER 10
 
+/* free reserved blocks at which nothing new is taken: a packet and its
+ * update need them for the copies of the blocks they change
+ */
+#define ResFreeLimit (RESFREE_THRESHOLD + (g->indexing ? ResIndexing : 0))
+
 /* check for reserved block allocation lock */
-#define ReservedAreaIsLocked (alloc_data.res_alert)
+#define ReservedAreaIsLocked (g->rootblock->reserved_free <= ResFreeLimit)
 
 /* checks if update is needed now */
 #define IsUpdateNeeded(rtbf_threshold)                              \
 	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
-	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed))         \
+	(g->rootblock->reserved_free < ResFreeLimit + 5 + alloc_data.tbf_resneed))              \
 
 /* checks if CheckUpdate has to update the disk */
 #define IsCheckUpdateNeeded(rtbf_threshold)                         \
 	(g->currentvolume &&                                            \
 	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
 	(alloc_data.tobefreed_index > TBF_THRESHOLD) ||                 \
-	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed)))
+	(g->rootblock->reserved_free < ResFreeLimit + 5 + alloc_data.tbf_resneed)))
 
 /* keep or free anodes when freeing blocks */
 enum freeblocktype {keepanodes, freeanodes};
@@ -422,7 +427,6 @@ struct allocation_data_s
 	ULONG *reservedtobefreed;           /* tbf cache for flush reserved blocks  */
 	ULONG rtbf_size;                    /* size of the allocated cache */
 	ULONG rtbf_index;                   /* current index in reserved tobefreed cache        */
-	BOOL res_alert;                     /* TRUE if low on available reserved blocks         */
 };
 
 /*****************************************************************************/

@@ -38,7 +38,9 @@ steps.
 
 On a volume with few free reserved blocks an index of more leaves than that
 is dropped, by ACTION_SET_INDEXING and by an add that finds it invalid, and a
-directory whose drop stopped half way is reindexed with every name found. After each the volume still takes an update.
+directory whose drop stopped half way is reindexed with every name found. An
+index block and a leaf are split until the volume refuses a file as full.
+After each the volume still takes an update.
 
 With 4096 byte blocks an index block takes 509 items instead of 125, so the
 directory with --big files needs more files to split its index.
@@ -70,6 +72,7 @@ ACTION_SET_LARGEFILE = 2223
 ACTION_SET_INDEXING = 2224
 SCANNED = "no index, the chain is scanned"
 MODE_LARGEFILE = 2048
+ERROR_DISK_FULL = 221
 ERROR_OBJECT_IN_USE, ERROR_OBJECT_NOT_FOUND, ERROR_NO_MORE_ENTRIES = 202, 205, 232
 ID_PFS3_DISK, ID_PFS2_DISK, ID_PFS_DISK = 0x50465303, 0x50465302, 0x50465301
 BUFFERS = 10
@@ -117,11 +120,11 @@ class Names:
                 return n
 
 
-def make_image(path, driver, blocksize):
+def make_image(path, driver, blocksize, size=None):
     if os.path.exists(path):
         os.remove(path)
     # 4096 byte blocks: room in the reserved area for the directory with --big files
-    size = "64M" if blocksize == 512 else "512M"
+    size = size or ("64M" if blocksize == 512 else "512M")
     subprocess.run(["rdbtool", "-f", path, "create", "size=" + size, "+", "init", "+",
                     "add", "name=DH0", "size=95%", "dostype=0x50465303", "bs=%d" % blocksize,
                     "num_buffer=%d" % BUFFERS],
@@ -667,9 +670,159 @@ def low_add(b, image):
     image_check(image, ["L"], "low reserve, reindexed")
 
 
+def low_split(b, image):
+    """Files with comments in S from a full index block on, until refused."""
+    v = Volume(b)
+    indexing_packet(b, 1)
+    nm = Names(23)
+    b.free_lock(b.create_dir(v.root, "FILL")[0])
+    d = Dir(b, v, "S")
+    lock = d.lock()
+
+    def add():
+        name = "%08x" % nm.rnd.getrandbits(32)
+        r = v.put("/S/" + name, b"")
+        if r == "ok":
+            d.files[upper(name)] = name
+            set_comment(b, lock, name, "c" * 75)
+        return r
+
+    items = 0
+    for i in range(3000):
+        add()
+        if i < 600:
+            continue
+        b.flush_volume()
+        shape = image_get(image, lambda img: img.dirindex("/S"))
+        first = image_get(image, lambda img: img.reserved(img.chain(img.lookup("/S"))[0][1]))
+        items = image_get(image, lambda img: len(img.node(int.from_bytes(first[8:12], "big"))[1]))
+        if shape[0] or items == 125:
+            break
+    check("low reserve, split: S has a full index block", items, 125)
+    fill_reserved(b, v, image, 12)
+    r = "ok"
+    for _ in range(300):
+        if (r := add()) != "ok":
+            break
+    check("low reserve, split: the volume is full (%s)" % r, str(ERROR_DISK_FULL) in r, True)
+    if not check("low reserve, split: the volume takes the update", flushed(b), True):
+        return
+    # switched off, the volume keeps fewer blocks free
+    shutil.copyfile(image, image + ".full")
+    empty_reserved(b, v, 60)
+    check("low reserve, split: 40 files after deletes", [r for r in (add() for _ in range(40)) if r != "ok"], [])
+    b.flush_volume()
+    b.free_lock(lock)
+    d.lookups("low reserve, split", [nm.new() for _ in range(100)])
+    image_check(image, ["S"], "low reserve, split")
+
+
+def low_off(b, image):
+    """The volume low_split filled takes files again with indexing off."""
+    v = Volume(b)
+    check("low reserve, off: full before", str(ERROR_DISK_FULL) in v.put("/S/more", b""), True)
+    check("low reserve, off: switched off", indexing_packet(b, 3), (True, 0))
+    check("low reserve, off: create a file", v.put("/more", b""), "ok")
+    check("low reserve, off: the volume takes the update", flushed(b), True)
+
+
+def low_steps(b, image):
+    """Directories without an index reindexed until the reserved blocks run out."""
+    v = Volume(b)
+    nm = Names(24)
+    b.free_lock(b.create_dir(v.root, "FILL")[0])
+    dirs = [Dir(b, v, "T%02d" % i) for i in range(45)]
+    check("low reserve, steps: 45 directories of 70 files",
+          [r for d in dirs for r in d.create([nm.new() for _ in range(70)])], [])
+    b.flush_volume()
+    fill_reserved(b, v, image, 130)
+    indexing_packet(b, 1)
+    bad, refused = [], 0
+    for d in dirs:
+        lock = d.lock()
+        r = reindex_steps(b, lock)
+        if r == (False, ERROR_DISK_FULL):
+            # only a volume that an update does not help may refuse
+            b.flush_volume()
+            refused += 1
+            if reindex_steps(b, lock) != r:
+                bad.append(d.name)
+        elif r != (True, 0):
+            bad.append((d.name, r))
+        b.free_lock(lock)
+    check("low reserve, steps: %d reindexed, %d refused, none too early" % (45 - refused, refused), bad, [])
+    if check("low reserve, steps: the volume takes the update", flushed(b), True):
+        for d in dirs[::9]:
+            d.lookups("low reserve, steps", [], 7)
+
+
+def small(b, image):
+    """A volume with the smallest reserved area takes files with indexing on."""
+    v = Volume(b)
+    total, free = image_get(image, lambda img: ((img.lastreserved - img.firstreserved) // img.rescluster + 1, img.reserved_free))
+    check("small volume: on", indexing_packet(b, 1), (True, 1))
+    check("small volume: create a file, %d of %d reserved blocks free" % (free, total), v.put("/a", b"x"), "ok")
+    check("small volume: the volume takes the update", flushed(b), True)
+
+
+def low_moves(b, image):
+    """Files renamed between two directories with as few blocks free as the
+    volume allows; each such rename changes the index of both."""
+    v = Volume(b)
+    indexing_packet(b, 1)
+    rnd = random.Random(int(os.path.basename(image)[5:-4]))
+    b.free_lock(b.create_dir(v.root, "FILL")[0])
+    dirs = [Dir(b, v, "M1"), Dir(b, v, "M2")]
+    locks = [d.lock() for d in dirs]
+    fill, _ = b.locate(0, "FILL")
+    n, bad = 0, ""
+
+    def create():
+        nonlocal n
+        n += 1
+        i, name = rnd.randrange(2), "%08x" % rnd.getrandbits(32) + "n" * rnd.randrange(20)
+        r = v.put("/%s/%s" % (dirs[i].name, name), b"")
+        if r == "ok":
+            dirs[i].files[upper(name)] = name
+            set_comment(b, locks[i], name, "c" * rnd.randrange(76))
+        return r
+
+    for _ in range(150):
+        create()
+    for step in range(1200):
+        # new directories take what the renames gave back
+        if step % 3 == 0:
+            n += 1
+            sub, _ = b.create_dir(fill, "f%d" % n)
+            if sub:
+                b.free_lock(sub)
+            elif step % 30 == 0:
+                e = rnd.choice(b.list_dir_path("/FILL") or [{"name": ""}])
+                v.delete(fill, e["name"])
+        i = rnd.randrange(2)
+        if not dirs[i].files:
+            continue
+        name = rnd.choice(sorted(dirs[i].files.values()))
+        to = "%08x" % rnd.getrandbits(32) + "r" * rnd.randrange(20)
+        r = v.rename(locks[i], name, locks[1 - i], to)
+        if r == "ok":
+            del dirs[i].files[upper(name)]
+            dirs[1 - i].files[upper(to)] = to
+        elif "214" in r:
+            bad = "step %d: %s" % (step, r)
+            break
+    if check("small volume: 1200 renames between two directories", bad, "") and \
+            check("small volume: the volume takes the update", flushed(b), True):
+        for d in dirs:
+            d.lookups("small volume, renames", [], 5)
+        image_check(image, ["M1", "M2"], "small volume, renames")
+
+
 def low_reserve(tmp, driver, child_run):
-    drop = os.path.join(tmp, "lowdrop.hdf")
+    drop, split = os.path.join(tmp, "lowdrop.hdf"), os.path.join(tmp, "lowsplit.hdf")
+    steps, tiny = os.path.join(tmp, "lowsteps.hdf"), os.path.join(tmp, "small.hdf")
     make_image(drop, driver, 512)
+    shutil.copyfile(drop, split)
     check("low reserve", child_run("low drop", drop), 0)
     # the first block of L names itself as index
     low = drop + ".low"
@@ -681,6 +834,17 @@ def low_reserve(tmp, driver, child_run):
         f.seek(off)
         f.write(head.to_bytes(4, "big"))
     check("low reserve, invalid index", child_run("low add", low), 0)
+    check("low reserve, split", child_run("low split", split), 0)
+    if os.path.exists(split + ".full"):
+        check("low reserve, off", child_run("low off", split + ".full"), 0)
+    make_image(steps, driver, 512)
+    check("low reserve, steps", child_run("low steps", steps), 0)
+    make_image(tiny, driver, 512, "500K")
+    check("small volume", child_run("low small", tiny), 0)
+    for size, seed in (("600K", 1), ("600K", 2), ("1100K", 3), ("1100K", 4)):
+        moves = os.path.join(tmp, "moves%d.hdf" % seed)
+        make_image(moves, driver, 512, size)
+        check("small volume, renames (%s, seed %d)" % (size, seed), child_run("low moves", moves), 0)
 
 
 def indexing_packet(b, arg, lock=0):
@@ -950,7 +1114,8 @@ def child(a, driver):
             sys.stdout.flush()
             os._exit(1 if L.failed else 0)
         elif a.phase.startswith("low "):
-            {"low drop": low_drop, "low add": low_add}[a.phase](b, a.image)
+            {"low drop": low_drop, "low add": low_add, "low split": low_split, "low off": low_off,
+             "low steps": low_steps, "low small": small, "low moves": low_moves}[a.phase](b, a.image)
             if L.failed:
                 sys.stdout.flush()
                 os._exit(1)

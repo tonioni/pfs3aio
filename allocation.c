@@ -239,7 +239,6 @@ VOID InitAllocation (struct volumedata *volume, globaldata *g)
 		alloc_data.reservedtobefreed = NULL;
 		alloc_data.rtbf_size = 0;
 		alloc_data.rtbf_index = 0;
-		alloc_data.res_alert = 0;
 	}
 	else
 	{
@@ -529,7 +528,7 @@ BOOL AllocateBlocksAC (struct anodechain *achain, ULONG size, struct fileinfo *r
 									MakeBlockDirty ((struct cachedblock *)ref->dirblock, g);
 									if (!SaveAnode (&chnode->an, chnode->an.nr, g) ||
 										!UpdateDisk (g) ||
-										g->rootblock->reserved_free <= RESFREE_THRESHOLD)
+										g->rootblock->reserved_free <= ResFreeLimit)
 									{
 #if VERSION23
 										SetDEFileSize(ref->direntry, oldfilesize, g);
