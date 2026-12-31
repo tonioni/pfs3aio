@@ -222,14 +222,17 @@ static SFSIZE ChangeRolloverSize(fileentry_t *file, SFSIZE releof, LONG mode, SI
 static ULONG ReadFromFile(fileentry_t *file, UBYTE *buffer, ULONG size, SIPTR *error, globaldata *g);
 static ULONG WriteToFile(fileentry_t *file, UBYTE *buffer, ULONG size, SIPTR *error, globaldata *g);
 
-/* File data never resides in the boot block. Check the anode before adding
- * the offset so a corrupt zero anode cannot address another reserved block.
+/* File data never resides in the boot block or the reserved area. Check the
+ * anode before adding the offset so a corrupt anode cannot address metadata.
+ * The size of a damaged file can be more than its blocks: behind its last one
+ * are those of other files.
  */
 static BOOL DataBlockNumber(struct anodechainnode *node, ULONG offset,
-	ULONG *blocknr, SIPTR *error)
+	ULONG *blocknr, SIPTR *error, globaldata *g)
 {
 	ULONG start = node->an.blocknr;
-	if (!start || start == (ULONG)-1 || offset > (ULONG)-2 - start)
+	if (start <= g->rootblock->lastreserved || start == (ULONG)-1 || offset > (ULONG)-2 - start ||
+		offset >= node->an.clustersize)
 	{
 		*error = PFS_ERROR_INCONSISTENT;
 		return FALSE;
@@ -770,7 +773,7 @@ static ULONG ReadFromFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 		/* read first blockpart */
 		if (blockoffset)
 		{
-			if (DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+			if (DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 				data = CachedReadD(blocknr, error, g);
 			if (data)
 			{
@@ -796,8 +799,13 @@ static ULONG ReadFromFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 			t = chnode->an.clustersize - anodeoffset;   /* read length */
 		else
 			t = blockstoread;
+		if (!t)		/* the file is longer than its anode chain */
+		{
+			*error = PFS_ERROR_INCONSISTENT;
+			break;
+		}
 
-		if (!DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+		if (!DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 			break;
 		*error = DiskRead(dataptr, t, blocknr, g);
 		if (!*error)
@@ -817,7 +825,7 @@ static ULONG ReadFromFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 		else if (bytesleft)
 		{
 			data = NULL;
-			if (DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+			if (DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 				data = CachedReadD(blocknr, error, g);
 			if (data)
 				memcpy(dataptr, data, bytesleft);
@@ -950,7 +958,7 @@ static ULONG WriteToFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 		/* first blockpart */
 		if (blockoffset)
 		{
-			if (DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+			if (DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 				*error = DiskRead(dataptr, 1, blocknr, g);
 			bytestowrite += blockoffset;
 			if (bytestowrite<BLOCKSIZE)
@@ -974,7 +982,7 @@ static ULONG WriteToFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 
 			if (blockoffset) 
 			{
-				if (!DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+				if (!DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 					goto wtf_error;
 				slotnr = CachedRead(blocknr, error, FALSE, g);
 				if (*error)
@@ -983,7 +991,7 @@ static ULONG WriteToFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 			else
 			{
 				/* for one block no offset growing file */
-				if (!DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+				if (!DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 					goto wtf_error;
 				slotnr = CachedRead(blocknr, error, TRUE, g);
 				if (*error)
@@ -1023,6 +1031,11 @@ static ULONG WriteToFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 			t = chnode->an.clustersize - anodeoffset;   /* t is # blocks to write now */
 		else
 			t = blockstofill;
+		if (!t)		/* the file is longer than its anode chain */
+		{
+			*error = PFS_ERROR_INCONSISTENT;
+			break;
+		}
 		
 		writeptr = dataptr;
 		// last write, writing to end of file and last block won't be completely filled?
@@ -1050,7 +1063,7 @@ static ULONG WriteToFile(fileentry_t *file, UBYTE *buffer, ULONG size,
 			}
 		}
 
-		if (DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+		if (DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 			*error = DiskWrite(writeptr, t, blocknr, g);
 		if (!*error)
 		{
@@ -1073,7 +1086,7 @@ indirectlastwrite:
 	{
 		UBYTE *lastblock;
 
-		if (DataBlockNumber(chnode, anodeoffset, &blocknr, error))
+		if (DataBlockNumber(chnode, anodeoffset, &blocknr, error, g))
 		{
 			slotnr = CachedRead(blocknr, error, FALSE, g);
 			if (!*error)
