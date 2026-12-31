@@ -2281,10 +2281,13 @@ BOOL KillEmpty(union objectinfo * parent, globaldata * g)
 	SIPTR error;
 	union objectinfo filefi;
 
-	if (IsVolume(*parent))
+	/* no parent: the packet came without a lock, that is the root */
+	if (!parent || IsVolume(*parent))
 		dirnodenr = ANODE_ROOTDIR;
-	else
+	else if (IsDir(*parent))
 		dirnodenr = parent->file.direntry->anode;
+	else	/* a file or the deldir */
+		return DOSFALSE;
 
 	if (SearchInDir(dirnodenr, "", &filefi, g) > 0 && IsRealDir(filefi))
 		return DeleteDir(&filefi, &error, g);
@@ -2298,7 +2301,8 @@ BOOL KillEmpty(union objectinfo * parent, globaldata * g)
  */
 LONG forced_RemoveDirEntry(union objectinfo *info, SIPTR *error, globaldata * g)
 {
-	if (!info || IsVolume(*info))
+	/* the volume, the deldir and the files in it have no entry */
+	if (!info || (IPTR)info->file.direntry <= SPECIAL_FLUSHED)
 	{
 		*error = ERROR_DELETE_PROTECTED;
 		return DOSFALSE;
@@ -6721,6 +6725,10 @@ ULONG SetDeldir(int nbr, globaldata *g)
 	/* check range */
 	if (nbr < 0 || nbr > MAXDELDIR_BLOCKS)
 		return ERROR_BAD_NUMBER;
+
+	/* no extension (no room for one at mount), or a damaged size */
+	if (!rext || rext->blk.deldirsize > MAXDELDIR_BLOCKS)
+		return PFS_ERROR_INCONSISTENT;
 
 	/* check if there are locks on any deldir, delfile */
 	for (list = HeadOf(&g->currentvolume->fileentries); list->next; list=list->next)
