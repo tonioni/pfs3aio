@@ -2497,7 +2497,7 @@ static error_t RepairHardLink(struct direntry *de, c_dirblock_t *dirblok)
 static error_t RepairSoftLink(struct direntry *de, c_dirblock_t *dirblok)
 {
 	stats.numsoftlink++;
-	if (de->fsize > 108)
+	if (de->fsize >= volume.blocksize)	/* as CreateSoftLink */
 		return e_invalid_softlink;
 
 	return RepairFile(de, dirblok);
