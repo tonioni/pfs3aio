@@ -3410,6 +3410,8 @@ BOOL CreateRollover(union objectinfo *dir, STRPTR rollname, ULONG size,
 	/* set real size 
 	 */
 	result->file.direntry->fsize = size << BLOCKSHIFT;
+	MakeBlockDirty((struct cachedblock *)result->file.dirblock, g);
+	DetachAnodeChain(ac, g);
 	return DOSTRUE;
 
 	/* errors */
@@ -5808,13 +5810,14 @@ BOOL UpdateLinks(struct direntry *object, globaldata * g)
 	struct canode linklist;
 	union objectinfo loi;
 	struct extrafields extrafields;
-	ULONG linknr;
+	ULONG linknr, size;
 	SIPTR error;
 	struct anodewalk walk;
 
 	ENTER("UpdateLinks");
 	GetExtraFields(object, &extrafields);
 	linknr = extrafields.link;
+	size = GetDEFileSize32(object, g);
 	walk.mark = 0;
 	walk.steps = 0;
 	while (linknr)
@@ -5823,8 +5826,14 @@ BOOL UpdateLinks(struct direntry *object, globaldata * g)
 			return FALSE;
 		if (!FetchObject(linklist.blocknr, linklist.nr, &loi, &error, g))
 			return FALSE;
-		loi.file.direntry->fsize = GetDEFileSize32(object, g);
-		MakeBlockDirty((struct cachedblock *)loi.file.dirblock, g);
+		if (loi.file.direntry->fsize != size)
+		{
+			loi.file.direntry->fsize = size;
+			MakeBlockDirty((struct cachedblock *)loi.file.dirblock, g);
+		}
+		/* each link can be in another block: more of them than are free cannot be updated at once */
+		if (IsUpdateNeeded(RTBF_THRESHOLD))
+			UpdateDisk(g);
 		linknr = linklist.next;
 	}
 	return TRUE;
@@ -6028,6 +6037,10 @@ static BOOL UpdateLinkDir(struct direntry *object, ULONG newdiran, globaldata * 
 		linklist.clustersize = newdiran;
 		if (!SaveAnode(&linklist, linklist.nr, g))
 			return FALSE;
+		/* this is a delete: it has to work without room for all of them, as SetDirParent. No update
+		 * before it must be: a power cut behind one leaves links that name the old directory */
+		if (g->rootblock->reserved_free < RESERVED_BUFFER + alloc_data.tbf_resneed)
+			UpdateDisk(g);
 		linknr = linklist.next;
 	}
 	return TRUE;
