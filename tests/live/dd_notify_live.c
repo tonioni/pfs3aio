@@ -1,4 +1,4 @@
-/* LIVE @src dd_support.c @func RemoveNotify @func FreeNotifyObject
+/* LIVE @src dd_support.c @func RemoveNotify @func FreeNotifyObject @func NotifyUser @func NotifyActive @func HandleNotifyReplies
  *
  * Lifts the checkout's real RemoveNotify (what ACTION_REMOVE_NOTIFY and Quit
  * use) and asserts that a notify request is unlinked and freed wherever it is
@@ -13,7 +13,9 @@
  *  - a request that was never queued, or NULL: nothing is touched;
  *  - several requests on one volume: only the matching one goes;
  *  - our messages still queued at the client's port are taken back and
- *    freed, and the counters follow; other messages stay.
+ *    freed, and the counters follow; other messages stay;
+ *  - a request with NRF_WAIT_REPLY that is ended while a message of it is with the
+ *    client, and started again, gets its notifications, whenever the reply comes.
  *
  * A tree that only searches the current volume (and refuses the packet when
  * there is none) leaves the request queued in the second and third case.
@@ -24,19 +26,26 @@
 #include "live.h"
 
 #define NRF_SEND_MESSAGE 1
+#define NRF_SEND_SIGNAL  2
+#define NRF_WAIT_REPLY   8
 #define NRF_MAGIC        (1UL << 31)
+#define NOTIFY_CLASS     0x40000000
+#define NOTIFY_CODE      0x1234
 
 struct Node { struct Node *ln_Succ, *ln_Pred; };
 struct List { struct Node *lh_Head; struct Node *lh_Tail; struct Node *lh_TailPred; };
 struct MinList { void *mlh_Head; void *mlh_Tail; void *mlh_TailPred; };
 struct MsgPort { struct List mp_MsgList; };
-struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; };
+struct Message { struct Node mn_Node; struct MsgPort *mn_ReplyPort; UWORD mn_Length; };
 struct NotifyRequest {
 	ULONG nr_Flags;
 	ULONG nr_MsgCount;
-	union { struct { struct MsgPort *nr_Port; } nr_Msg; } nr_stuff;
+	union {
+		struct { struct MsgPort *nr_Port; } nr_Msg;
+		struct { void *nr_Task; UBYTE nr_SignalNum; } nr_Signal;
+	} nr_stuff;
 };
-struct NotifyMessage { struct Message nm_ExecMessage; struct NotifyRequest *nm_NReq; };
+struct NotifyMessage { struct Message nm_ExecMessage; ULONG nm_Class; UWORD nm_Code; struct NotifyRequest *nm_NReq; };
 struct notifyobject {
 	struct notifyobject *next, *prev;
 	struct NotifyRequest *req;
@@ -77,8 +86,22 @@ static void *freed[64];
 static int nfreed;
 static void freememp(void *m, globaldata *g) { (void)g; freed[nfreed++] = m; }
 
+#define AllocMemP(size,g) calloc(1, size)
+#define Signal(task,mask) ((void)(task), (void)(mask))
+static void PutMsg(struct MsgPort *p, struct Message *m) { list_addtail((struct MinList *)&p->mp_MsgList, m); }
+static struct Message *GetMsg(struct MsgPort *p)
+{
+	struct Node *n = p->mp_MsgList.lh_Head;
+	if (!n->ln_Succ) return NULL;
+	Remove(n);
+	return (struct Message *)n;
+}
+
 #include "gen/FreeNotifyObject.c"            /* the REAL functions from ../../dd_support.c */
 #include "gen/RemoveNotify.c"
+#include "gen/NotifyUser.c"
+#include "gen/NotifyActive.c"
+#include "gen/HandleNotifyReplies.c"
 
 static int failures;
 static void check(int cond, const char *what)
@@ -150,6 +173,41 @@ static int inport(struct MsgPort *port, struct NotifyMessage *m)
 	struct Node *n;
 	for (n = port->mp_MsgList.lh_Head; n->ln_Succ; n = n->ln_Succ) if (n == (struct Node *)m) return 1;
 	return 0;
+}
+
+/* The client takes a message, ends the request, and starts one at the same address: the same one, or
+ * [fresh] a cleared one. Its reply comes before that or [late] after it. Two changes, each replied to,
+ * have to give two messages then. */
+static void again(int late, int fresh)
+{
+	struct volumedata A, B;
+	globaldata g;
+	struct MsgPort client;
+	struct NotifyRequest r = {0};
+	struct Message *m;
+	int i, got = 0;
+
+	setup(&g, &A, &B, &B);
+	list_init((struct MinList *)&client.mp_MsgList); list_init((struct MinList *)&notifyport.mp_MsgList);
+	r.nr_Flags = NRF_SEND_MESSAGE | NRF_WAIT_REPLY; r.nr_stuff.nr_Msg.nr_Port = &client;
+	queue(&B, &r);
+	NotifyUser(&r, &g);
+	m = GetMsg(&client);
+	RemoveNotify(&r, NULL, &g);
+	if (!late) { PutMsg(&notifyport, m); HandleNotifyReplies(&g); }
+	if (fresh) r.nr_MsgCount = 0;
+	queue(&B, &r);
+	if (late) { PutMsg(&notifyport, m); HandleNotifyReplies(&g); }
+	for (i = 0; i < 2; i++)
+	{
+		NotifyUser(&r, &g);
+		if (!(m = GetMsg(&client))) break;
+		got++;
+		PutMsg(&notifyport, m);
+		HandleNotifyReplies(&g);
+	}
+	printf("  started again:  late=%d fresh=%d messages=%d count=%d notifymsgs=%u\n", late, fresh, got, (int)r.nr_MsgCount, (unsigned)g.notifymsgs);
+	check(got == 2 && r.nr_MsgCount == 0 && g.notifymsgs == 0, "a request started again must get its notifications");
 }
 
 int main(void)
@@ -236,6 +294,11 @@ int main(void)
 			"queued messages: both messages and the notifyobject must be freed");
 		check(!queued(&B, &q), "queued messages: the request itself must be unlinked");
 	}
+
+	again(0, 0);
+	again(0, 1);
+	again(1, 0);
+	again(1, 1);
 
 	if (failures == 0) { printf("  PASS: a notify request is unlinked wherever it is queued\n"); return 0; }
 	printf("  FAIL: %d check(s) failed\n", failures);

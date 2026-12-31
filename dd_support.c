@@ -277,7 +277,9 @@ void HandleNotifyReplies (globaldata *g)
 				PutMsg (nr->nr_stuff.nr_Msg.nr_Port, &nmsg->nm_ExecMessage);
 				continue;
 			}
-			nr->nr_MsgCount--;
+			/* 0: a reply from before nr was ended and started again */
+			if (nr->nr_MsgCount)
+				nr->nr_MsgCount--;
 		}
 		FreeMemP (nmsg, g);
 		g->notifymsgs--;
@@ -314,13 +316,13 @@ void RemoveNotify (struct NotifyRequest *nr, struct MinList *extra, globaldata *
 				nmsg->nm_NReq == nr)
 			{
 				Remove (node);
-				nr->nr_MsgCount--;
 				FreeMemP (nmsg, g);
 				g->notifymsgs--;
 			}
 		}
 		Permit ();
 	}
+	nr->nr_MsgCount = 0;	/* started again it must not wait for those */
 
 	for (v = HeadOf(&g->volumes); v->next; v = v->next)
 		for (no = HeadOf(&v->notifylist); no->next; no = no->next)
