@@ -688,7 +688,10 @@ BOOL FreeBlocksAC (struct anodechain *achain, ULONG size, enum freeblocktype fre
 	for (chnode = &achain->head; chnode->next; t++)
 		chnode = chnode->next;
 
-	if ((i>0) && (t+i >= TBF_CACHE_SIZE-1))
+	/* AllocateBlocksAC takes back an allocation with the last anode not saved: the
+	 * operation above, finished by the next mount, would free blocks from before it
+	 */
+	if ((i>0) && (t+i >= TBF_CACHE_SIZE-1) && SaveAnode (&chnode->an, chnode->an.nr, g))
 	{
 		UpdateDisk (g);
 		i = alloc_data.tobefreed_index;
@@ -713,23 +716,19 @@ l1:   /* get blocks to free */
 		 */
 		if (i >= TBF_CACHE_SIZE)
 			break;
-		if (chnode->an.clustersize <= size)
+		/* at most what one bitmap block maps: a commit takes a reserved block for each
+		 * bitmap block, and with the reserved area full there are few
+		 */
+		freeing = min(chnode->an.clustersize, size);
+		freeing = min(freeing, 32*alloc_data.longsperbmb);
+		chnode->an.clustersize -= freeing;
+		if (!chnode->an.clustersize)
 		{
-			freeing = chnode->an.clustersize;
-			chnode->an.clustersize = 0;
-
 			tail = chnode;
 			empty = tail == &achain->head;
 		}
 		else
-		{
-			/* anode is partially freed;
-			 * should only be possible in freeanodes mode 
-			 */
-			freeing = size;
-			chnode->an.clustersize -= size;
-			chnode->an.next = 0;
-		}
+			chnode->an.next = 0;	/* anode is partially freed */
 
 		/* and put them in the tobefreed list */
 		if (freeing)
@@ -795,7 +794,15 @@ l1:   /* get blocks to free */
 			if (rext)
 				MakeBlockDirty ((struct cachedblock *)rext, g);
 			if (!UpdateDisk (g))
+			{
+				/* with the anodes kept the operation names every block of the file. A
+				 * later commit can give those freed so far to another file, and the next
+				 * mount would free them once more. Without it the rest stays allocated.
+				 */
+				if (rext && freetype == keepanodes)
+					memset (&rext->blk.tobedone, 0, sizeof(rext->blk.tobedone));
 				return FALSE;
+			}
 			i = alloc_data.tobefreed_index;
 		}
 	}
