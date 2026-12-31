@@ -64,7 +64,7 @@ void adderror(char *message, ...)
 
 void fixederror(char *message, ...)
 {
-	if (mode == check)
+	if (mode == check || mode == info)
 	{
 		adderror(message);
 		return;

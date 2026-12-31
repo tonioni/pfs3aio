@@ -36,7 +36,10 @@
 UBYTE *version = "$VER: PFSFormat " PFSFORMAT_REVISION " (" PFSFORMAT_DATE ")";
 LONG args[9];
 
-struct Library *IconBase;
+/* Opened for the icons only. Without the initializer the C library opens it
+ * at the start, and a boot disk without it could not format.
+ */
+struct Library *IconBase = NULL;
 
 BOOL FullFormat(struct DosList *dl, BOOL verify);
 BOOL ReadRootBlock(struct DosList *dl, rootblock_t *rb, ULONG *blocksize);
@@ -60,8 +63,9 @@ static struct DosList *FindDevice(UBYTE *drive)
 	memcpy(devicename, drive, colon - drive);
 	devicename[colon - drive] = 0;
 	start = LockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_READ);
-	dl = FindDosEntry(start, (STRPTR)devicename, LDF_DEVICES | LDF_VOLUMES);
-	if (dl && dl->dol_Type == DLT_VOLUME)
+	/* DH1: is the device also when a volume on another one has that name */
+	if (!(dl = FindDosEntry(start, (STRPTR)devicename, LDF_DEVICES)) &&
+		(dl = FindDosEntry(start, (STRPTR)devicename, LDF_VOLUMES)))
 	{
 		struct MsgPort *port = dl->dol_Task;
 
@@ -176,7 +180,19 @@ int main(void)
 			Printf("RESERVED is 1 to %ld KiB, or with m as MiB like 1m to %ldm\n", MAXRESERVEDKIB, MAXRESERVEDKIB / 1024);
 			break;
 		}
-		if (!(msgport = DeviceProc((STRPTR)drive)))
+		/* the handler sets both only after the format */
+		if (args[DDBL] && *(ULONG *)args[DDBL] > 32)
+		{
+			PutStr("DELDIRBLOCKS is 0 to 32\n");
+			break;
+		}
+		if (args[FNS] && (*(LONG *)args[FNS] < 32 || *(LONG *)args[FNS] > 107))
+		{
+			PutStr("FILENAMESIZE is 32 to 107\n");
+			break;
+		}
+		/* DOS can take the name for that of a volume on another device */
+		if (!(msgport = DeviceProc((STRPTR)drive)) || dl->dol_Task != msgport)
 		{
 			PutStr("Could not find device\n");
 			break;

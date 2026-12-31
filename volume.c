@@ -704,7 +704,7 @@ struct volumedata *MakeVolumeData (struct rootblock *rootblock, globaldata *g)
 	 * than 16M blocks with 512 block size. Used only in ACTION_INFO.
 	 */
 	g->infoblockshift = 0;
-	if (g->largeDiskSafeOS) {
+	if (!g->largeDiskSafeOS) {
 		UWORD blockshift = 0;
 		ULONG bpb = volume->bytesperblock;
 		while (bpb > 512) {

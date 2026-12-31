@@ -142,7 +142,7 @@ int main(void)
         entry(0, 254, 1, 0); /* used to pass the loader, overflow ProtectFile */
         check(&g, FALSE, FALSE);
         fresh();
-        entry(0, 242, 107, 79); /* largest supported strings, spare padding */
+        entry(0, 242, 107, 80); /* largest strings that old versions stored, spare padding */
         check(&g, TRUE, TRUE);
         fresh();
         struct direntry *full = entry(0, 230, 107, 79);
@@ -172,7 +172,7 @@ int main(void)
         entry(0, 22, 1, 3); /* comment data runs into the next entry */
         check(&g, FALSE, FALSE);
         fresh();
-        entry(0, 242, 1, 80);
+        entry(0, 242, 1, 81);
         check(&g, FALSE, FALSE);
         fresh();
         entry(0, 21, 1, 0);

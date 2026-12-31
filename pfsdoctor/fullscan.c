@@ -456,33 +456,26 @@ uint32 SearchBlock(uint16 bloktype, uint32 seqnr, uint32 last, uint32 datestamp,
 {
 	cachedblock_t blk;
 	uint32 ds, tmp;
-	int32 i, bloknr;	// signed !!
+	uint32 i, top, pos, left, bloknr;
 	int found = 0;
 
 	blk.data = pfscalloc(1, SIZEOF_RESBLOCK);
 	bloknr = ds = 0;
-	if (last)
-	{
-		last += 64;
-		last = min(rbl->lastreserved, last);
-	}
-	else
-		last = rbl->lastreserved;
-	last -= (last % volume.rescluster);
-
 	if (!datestamp)
 		datestamp = rbl->datestamp;
 
+	/* every reserved block once, down from last and then from the end. They
+	 * start at the rootblock, so not at multiples of rescluster.
+	 */
+	top = (rbl->lastreserved - ROOTBLOCK) / volume.rescluster;
+	pos = top;
+	if (last >= ROOTBLOCK)
+		pos = min(top, (last + 64 - ROOTBLOCK) / volume.rescluster);
+
 	volume.status(1,NULL,1024);
-	for (i = last; i != last+volume.rescluster; i -= volume.rescluster) 
+	for (left = top + 1; left; left--, pos = pos ? pos - 1 : top)
 	{
-		/* rollover to end of reserved area */
-		if (i < rbl->firstreserved)
-		{
-			if (last >= rbl->lastreserved - 4)
-				break;
-			i = rbl->lastreserved & ~(volume.rescluster-1);
-		}
+		i = ROOTBLOCK + pos * volume.rescluster;
 
 		/* break if nothing found for 128 blocks, and already found promising
 		 * candidate. Uses roundrobin allocation
@@ -536,7 +529,7 @@ uint32 SearchBlock(uint16 bloktype, uint32 seqnr, uint32 last, uint32 datestamp,
 
 	pfsfree (blk.data);
 	volume.status(1," ",100);
-	return (uint32)bloknr;
+	return bloknr;
 }
 
 /* Get last reserved block */
@@ -548,7 +541,7 @@ uint32 SearchLastReserved(volume_t *vol)
 	blk.data = pfscalloc(1, SIZEOF_RESBLOCK);
 	cdwn = 4096;
 	i = last = vol->disksize/256;
-	i -= i % volume.rescluster;
+	i += ROOTBLOCK - i % volume.rescluster;	/* they start at the rootblock */
 	vol->status(1, "Scanning disk", vol->disksize/16 - last);
 	while (i < vol->disksize/16) 
 	{
@@ -607,7 +600,7 @@ uint32 SearchFileSystem(int32 startblok, int32 endblok)
 	volume.status(0, "Searching filesystem", endblok-startblok);
 	startblok = max(startblok, 0);
 	startblok &= ~1;		/* even bloknr */
-	for (b = startblok; b<endblok; b += volume.rescluster)
+	for (b = startblok; b<endblok; b++)	/* rescluster is not known without a rootblock */
 	{
 		volume.progress(0,1);
 		if (aborting)
@@ -760,8 +753,6 @@ error_t BuildBitmapBlock(c_bitmapblock_t *blk, uint32 seqnr)
 {
 	struct buildblock *bbl;
 	bitmapblock_t *bmb;
-	uint32 *bitmap;
-	int i;
 	
 	volume.status(1, "Building bitmapblock", 100);
 	if (!(bmb = blk->data = AllocBufMem(SIZEOF_RESBLOCK)))
@@ -781,10 +772,7 @@ error_t BuildBitmapBlock(c_bitmapblock_t *blk, uint32 seqnr)
 	bmb->datestamp = rbl->datestamp;
 	bmb->seqnr = seqnr;
 	
-	/* fill bitmap */
-	bitmap = bmb->bitmap;
-	for (i = 0; i<LONGS_PER_BMB; i++)
-		*bitmap++ = ~0;
+	/* no block is free until the bitmap was compared: a REPAIR can stop before */
 
 	/* add to list */
 	bbl->b.blocknr = blk->blocknr = ~0;

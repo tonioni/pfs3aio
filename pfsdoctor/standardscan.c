@@ -57,6 +57,8 @@
 #include "doctor.h"
 
 long __stack = 30*1024;
+extern void __stkinit(void);
+void (*const __stkinit_ref)(void) = __stkinit;	/* without it libnix ignores __stack */
 extern struct Window *CheckRepairWnd;
 
 /**************************************
@@ -2497,7 +2499,7 @@ static error_t RepairHardLink(struct direntry *de, c_dirblock_t *dirblok)
 static error_t RepairSoftLink(struct direntry *de, c_dirblock_t *dirblok)
 {
 	stats.numsoftlink++;
-	if (de->fsize > 108)
+	if (de->fsize >= volume.blocksize)	/* as CreateSoftLink */
 		return e_invalid_softlink;
 
 	return RepairFile(de, dirblok);
@@ -3540,7 +3542,7 @@ static error_t RepairMainBitmap(void)
 	bmb.data = pfscalloc(1, SIZEOF_RESBLOCK);
 	volume.status(0, "Validating main", gbm->lwsize/INDEX_PER_BLOCK);
 
-	for (bmseqnr = 0; bmseqnr <= gbm->lwsize/INDEX_PER_BLOCK; bmseqnr++)
+	for (bmseqnr = 0; bmseqnr*INDEX_PER_BLOCK < gbm->lwsize; bmseqnr++)
 	{
 		volume.progress(0, 1);
 
@@ -3586,7 +3588,8 @@ static error_t RepairMainBitmap(void)
 						dirty = true;
 						if ((error = volume.writeblock ((cachedblock_t *)&bmb)))
 						{
-							pfsfree (bmb.data);
+							if (!build)
+								pfsfree (bmb.data);
 							return error;
 						}						
 					}
@@ -3595,6 +3598,14 @@ static error_t RepairMainBitmap(void)
 						blocksfree++;
 				}
 			}
+		}
+
+		/* a built block keeps its buffer, the next one needs another */
+		if (build)
+		{
+			if (!(bmb.data = pfscalloc(1, SIZEOF_RESBLOCK)))
+				return e_out_of_memory;
+			build = 0;
 		}
 	}
 

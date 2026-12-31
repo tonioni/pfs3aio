@@ -987,6 +987,12 @@ static SIPTR dd_SeekRead(struct DosPacket *pkt, globaldata * g)
 
 	if (pkt->dp_Type == ACTION_READ)
 	{
+		/* as ULONG it is the whole rest of the file, however small the buffer is */
+		if ((LONG)pkt->dp_Arg3 < 0)
+		{
+			pkt->dp_Res2 = ERROR_BAD_NUMBER;
+			return -1;
+		}
 		return (LONG)ReadFromObject((fileentry_t *) listentry,
 									(UBYTE *)pkt->dp_Arg2, (ULONG)pkt->dp_Arg3,
 									&pkt->dp_Res2, g);
@@ -1030,6 +1036,12 @@ static SIPTR dd_WriteSFS(struct DosPacket *pkt, globaldata * g)
 
 	if (pkt->dp_Type == ACTION_WRITE)
 	{
+		/* the -1 of a failed Read() written on: as ULONG it is 4 GB to copy */
+		if ((LONG)pkt->dp_Arg3 < 0)
+		{
+			pkt->dp_Res2 = ERROR_BAD_NUMBER;
+			return -1;
+		}
 		return (LONG)WriteToObject((fileentry_t *)listentry,
 								   (UBYTE *)pkt->dp_Arg2, (ULONG)pkt->dp_Arg3,
 								   &pkt->dp_Res2, g);
@@ -1603,7 +1615,7 @@ static SIPTR dd_ExamineAllEnd(struct DosPacket *pkt, globaldata * g)
 	}
 
 	// no need to free anything
-	return TRUE;
+	return DOSTRUE;
 }
 
 static SIPTR dd_ExamineAll(struct DosPacket *pkt, globaldata * g)
@@ -1832,29 +1844,16 @@ static SIPTR dd_ReadLink(struct DosPacket *pkt, globaldata * g)
 		 *  "normal/dirs/softlink/unparsed/stuff"
 		 *                       ^
 		 * To determine the prefix cut position, walk backwards
-		 * until '/ is found. If no '/' is met before we reach the
-		 * path beginning, check if ':' was present in the path. If
-		 * so that is the prefix.
+		 * to the character behind a '/'. If there is none before we
+		 * reach the path beginning, check if ':' was present in the
+		 * path. If so that is the prefix.
 		 */
-		for (prefixptr = g->unparsed - 1;
-		     prefixptr > fullname;
+		for (prefixptr = g->unparsed;
+		     prefixptr > fullname && prefixptr[-1] != '/';
 		     prefixptr--)
-		{
-			if (*prefixptr == '/')
-			{
-				prefixptr++;
-				break;
-			}
-		}
-		if (prefixptr == fullname) /* no '/' was found ? */
-		{
-			/* If the path includes a volume/device ("foo:"),
-			 * fullname is the prefix cut position, else no
-			 * prefix is specified.
-			 */
-			if (fullname == (char *)pkt->dp_Arg2)
-				prefixptr = 0;
-		}
+			;
+		if (prefixptr == (char *)pkt->dp_Arg2)
+			prefixptr = NULL;
  	}
  
 	/* Terminate to get the prefix, if any */
@@ -1950,8 +1949,11 @@ static SIPTR dd_PFSFormat(struct DosPacket *pkt, ULONG reservedkib, BOOL request
 	/* if not inhibited then 'remove disk' */
 	if (g->inhibitcount == 0)
 	{
+		BOOL dirty = g->dirty;
+
 		g->dirty = FALSE;
 		if (!SafeDiskRemoveSequence(g)) {
+			g->dirty = dirty;	/* the volume stays mounted, its changes still have to be written */
 			pkt->dp_Res2 = ERROR_OBJECT_IN_USE;
 			return DOSFALSE;
 		}

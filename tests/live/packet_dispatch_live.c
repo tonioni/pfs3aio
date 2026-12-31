@@ -1,9 +1,12 @@
 /* LIVE @src dostohandlerinterface.c @func PacketMutatesFilesystem @func RejectMetadataMutation @func NormalCommands @func InhibitedCommands
  *
- * Lifts the checkout's real PacketMutatesFilesystem, RejectMetadataMutation and
- * NormalCommands (the packet dispatcher) over mock packet handlers that record
- * their calls:
+ * Lifts the checkout's real PacketMutatesFilesystem, RejectMetadataMutation,
+ * NormalCommands and InhibitedCommands (the packet dispatchers) over mock
+ * packet handlers that record their calls:
  *
+ *  - inhibited, ACTION_END and ACTION_REMOVE_NOTIFY reach their handler like
+ *    ACTION_FREE_LOCK (the FileHandle or NotifyRequest is freed whatever the
+ *    reply); a Lock fails with ERROR_NOT_A_DOS_DISK;
  *  - ACTION_SET_ROLLOVER reads its rolloverinfo from dp_Arg3 as a plain pointer,
  *    NOT from BADDR(dp_Arg2): set != 0 is a mutation, a NULL dp_Arg3 is none, and
  *    dp_Arg2 is not looked at at all (it is garbage, or points at a valid info
@@ -82,8 +85,8 @@ HANDLER(NotKnown) HANDLER(dd_Record) HANDLER(dd_WriteSFS) HANDLER(dd_SeekRead)
 HANDLER(dd_AddNotify) HANDLER(dd_RemoveNotify) HANDLER(dd_KillEmpty) HANDLER(dd_RemoveDirEntry)
 HANDLER(dd_Sleep) HANDLER(dd_MakeRollover) HANDLER(dd_SetRollover) HANDLER(dd_IsPFS2)
 HANDLER(dd_SignalIdle) HANDLER(dd_SetDeldir) HANDLER(dd_SetFileSize) HANDLER(dd_SetIndexing)
-HANDLER(dd_InhibitOff) HANDLER(dd_Format) HANDLER(dd_Unlock) HANDLER(dd_Info) HANDLER(dd_Quit)
-HANDLER(dd_SerializeDisk)
+HANDLER(dd_InhibitOff) HANDLER(dd_Format) HANDLER(dd_Unlock) HANDLER(dd_Close) HANDLER(dd_Info)
+HANDLER(dd_Quit) HANDLER(dd_SerializeDisk)
 static int formats_reserved;
 static SIPTR dd_FormatReserved(struct DosPacket *a, globaldata *g) { formats_reserved++; return handle(a, g); }
 
@@ -343,6 +346,28 @@ static void test_setrollover_dispatch(void)
 	check(calls == 1 && pkt.dp_Res2 == 77, "Arg2 of SET_ROLLOVER is never dereferenced");
 }
 
+/* InhibitedCommands, no volume mounted */
+static void test_inhibited(void)
+{
+	static const LONG served[] = { ACTION_END, ACTION_REMOVE_NOTIFY, ACTION_FREE_LOCK };
+	int i;
+
+	for (i = 0; i < 3; i++)
+	{
+		reset(); gd.currentvolume = NULL;
+		fill(served[i], 0, 0, 0);
+		InhibitedCommands(&pkt, &gd);
+		printf("  inhibited %ld: res1=%ld calls=%d\n", (long)served[i], (long)pkt.dp_Res1, calls);
+		check(calls == 1 && last_type == served[i] && pkt.dp_Res1 == 0x4321,
+			  "Close, EndNotify and UnLock still free their entry while inhibited");
+	}
+	reset(); gd.currentvolume = NULL;
+	fill(ACTION_LOCATE_OBJECT, 0, 0, 0);
+	InhibitedCommands(&pkt, &gd);
+	check(calls == 0 && pkt.dp_Res1 == DOSFALSE && pkt.dp_Res2 == ERROR_NOT_A_DOS_DISK,
+		  "a Lock fails while inhibited, as on a disk that is not DOS");
+}
+
 /* a classifier that follows the dead dp_Arg2 must fail the test, not hide in a core dump */
 static void on_crash(int sig)
 {
@@ -392,11 +417,13 @@ int main(void)
 	printf("NormalCommands: metadata error already set\n");
 	test_error_before_packet();
 	test_setrollover_dispatch();
+	printf("InhibitedCommands\n");
+	test_inhibited();
 	printf("InhibitedCommands: pfsformat\n");
 	test_pfs_format();
 	test_inhibited_unknown();
 
-	if (failures == 0) { printf("  PASS: SET_ROLLOVER is classified by dp_Arg3, Open/CreateDir keep their reply, PFS_FORMAT only inhibited\n"); return 0; }
+	if (failures == 0) { printf("  PASS: SET_ROLLOVER is classified by dp_Arg3, Open/CreateDir keep their reply, inhibited Close frees its entry, PFS_FORMAT only inhibited\n"); return 0; }
 	printf("  FAIL: %d check(s) failed\n", failures);
 	return 1;
 }

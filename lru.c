@@ -209,9 +209,6 @@ static LONG SetLRUSize(globaldata *g, LONG requested, LONG limit)
 	LONG count = g->glob_lrudata.poolsize, i;
 	BOOL warned = FALSE;
 
-	/* buffers may be freed: the anode blocks found lately are looked up again */
-	memset(g->glob_anodedata.recent, 0, sizeof(g->glob_anodedata.recent));
-
 	if (!g->glob_lrudata.reserved_blksize)
 		return 0;
 
@@ -270,6 +267,8 @@ static LONG SetLRUSize(globaldata *g, LONG requested, LONG limit)
 			for (i = 0; array[i] != node; i++);
 			array[i] = array[--count];
 			array[count] = NULL;
+			/* cleared for each: writing out the next one looks up anode blocks */
+			memset(g->glob_anodedata.recent, 0, sizeof(g->glob_anodedata.recent));
 			FreeVec(node);
 		}
 	}

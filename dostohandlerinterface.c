@@ -475,6 +475,15 @@ void InhibitedCommands(struct DosPacket *action, globaldata *g)
 			action->dp_Res1 = dd_Unlock(action, g);
 			break;
 
+		/* the FileHandle or NotifyRequest is freed whatever the reply */
+		case ACTION_END:            // Close(..)
+			action->dp_Res1 = dd_Close(action, g);
+			break;
+
+		case ACTION_REMOVE_NOTIFY:  // EndNotify(NotifyRequest)
+			action->dp_Res1 = dd_RemoveNotify(action, g);
+			break;
+
 		case ACTION_FREE_RECORD:    // UnLockRecord(..)
 			action->dp_Res1 = dd_Record(action, g);
 			break;
@@ -536,10 +545,8 @@ void InhibitedCommands(struct DosPacket *action, globaldata *g)
 		case ACTION_SAME_LOCK:      // SameLock(lock1, lock2)
 		case ACTION_MAKE_LINK:      // MakeLink(name,targ,mode)
 		case ACTION_ADD_NOTIFY:     // StartNotify(NotifyRequest)
-		case ACTION_REMOVE_NOTIFY:  // EndNotify(NotifyRequest)
 		case ACTION_MORE_CACHE:     // AddBuffers(..)
 		case ACTION_WRITE_PROTECT:  // <sendpkt only>
-		case ACTION_END:            // Close(..)
 		case ACTION_LOCK_RECORD:    // LockRecord(..)
 		case ACTION_CREATE_ROLLOVER:
 #if LARGE_FILE_SIZE || EXTENDED_PACKETS_MORPHOS

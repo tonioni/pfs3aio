@@ -1,13 +1,17 @@
-/* LIVE @src directory.c @func DeleteDir @func KillEmpty @func NewDir @src anodes.c @func GetNextAnode
+/* LIVE @src directory.c @func DeleteDir @func KillEmpty @func forced_RemoveDirEntry @func NewDir @src anodes.c @func GetNextAnode
  *
- * Lifts the checkout's real DeleteDir, KillEmpty and NewDir.
+ * Lifts the checkout's real DeleteDir, KillEmpty, forced_RemoveDirEntry and NewDir.
+ *
+ * forced_RemoveDirEntry removes a real entry only: the volume, the deldir, a
+ * file in it and a flushed reference have none.
  *
  * KillEmpty (removes the empty directory found under the empty name):
  *  - only a REAL directory is deleted. A hard link to a directory, a soft
  *    link and a file under that name are left alone: DeleteDir (DirIsEmpty,
  *    FreeAnode, the directory entry) is not reached;
  *  - the search starts at ANODE_ROOTDIR for the volume, else at the
- *    directory's anode; nothing found / unreadable: DOSFALSE.
+ *    directory's anode; nothing found / unreadable: DOSFALSE; a file or the
+ *    deldir as parent is refused without a search.
  *
  * DeleteDir:
  *  - a chain of any length is deleted: every anode and its block is freed,
@@ -37,7 +41,7 @@ typedef char *STRPTR; typedef const char *CONST_STRPTR;
 #define DELDIR 1
 #define FNSIZE 108
 #define CMSIZE 80
-#define MAX_ENTRYSIZE (sizeof(struct direntry) + FNSIZE + CMSIZE + 34)
+#define MAX_ENTRYSIZE 254
 #define RTBF_THRESHOLD 256		/* struct.h */
 #define HASHM_DIR 0x1f
 #define ET_LOCK 0x000c
@@ -52,8 +56,6 @@ typedef char *STRPTR; typedef const char *CONST_STRPTR;
 #define SPECIAL_FLUSHED 3
 #define SPECIAL_DELDIR 1
 
-#pragma pack(push, 2)
-#pragma pack(pop)
 struct cdirblock { ULONG blocknr, oldblocknr; UBYTE changeflag; };
 struct cachedblock;
 typedef struct canode { ULONG clustersize, blocknr, next, nr; } canode_t;
@@ -199,6 +201,7 @@ struct anodewalk { ULONG mark; ULONG steps; };
 static void IxForget(ULONG diranodenr, BOOL all, globaldata *g) { (void)diranodenr; (void)all; (void)g; }
 #include "gen/DeleteDir.c"			/* the REAL functions from ../../directory.c */
 #include "gen/KillEmpty.c"
+#include "gen/forced_RemoveDirEntry.c"
 #include "gen/NewDir.c"
 
 
@@ -236,6 +239,8 @@ static int nothing_deleted(void)
 static void test_killempty(void)
 {
 	union objectinfo parent;
+	struct direntry pde;
+	struct cdirblock pblk;
 	BOOL r;
 
 	/* a real directory under the empty name is deleted; the search starts at the volume root */
@@ -252,9 +257,24 @@ static void test_killempty(void)
 	/* parent is a directory: its anode is searched */
 	reset(); chain(1);
 	memset(&parent, 0, sizeof(parent));
-	{ static struct direntry pde; static struct cdirblock pblk; pde.anode = 99; parent.file.direntry = &pde; parent.file.dirblock = &pblk; }
+	pde.anode = 99; pde.type = ST_USERDIR; parent.file.direntry = &pde; parent.file.dirblock = &pblk;
 	r = KillEmpty(&parent, &gd);
 	CHECK(r == DOSTRUE && si_dirnodenr == 99, "directory parent: search in its anode (nr %u)", si_dirnodenr);
+
+	/* a file or the deldir is no directory to search */
+	reset(); chain(1);
+	pde.type = ST_FILE;
+	r = KillEmpty(&parent, &gd);
+	CHECK(r == DOSFALSE && si_name[0] == 'x' && nothing_deleted(), "file as parent: refused (r=%d)", r);
+	memset(&parent, 0, sizeof(parent));
+	parent.deldir.special = SPECIAL_DELDIR;
+	r = KillEmpty(&parent, &gd);
+	CHECK(r == DOSFALSE && si_name[0] == 'x' && nothing_deleted(), "deldir as parent: refused (r=%d)", r);
+
+	/* a packet without a lock gives no parent: that is the volume root */
+	reset(); chain(1);
+	r = KillEmpty(NULL, &gd);
+	CHECK(r == DOSTRUE && si_dirnodenr == ANODE_ROOTDIR, "no parent: search in ANODE_ROOTDIR (nr %u)", si_dirnodenr);
 
 	/* anything under that name but a real directory survives: link to a dir, soft link, file */
 	{
@@ -285,6 +305,26 @@ static void test_killempty(void)
 	reset(); chain(2); dir_empty = 0;
 	r = KillEmpty(&parent, &gd);
 	CHECK(r == DOSFALSE && dirisempty_calls == 1 && nothing_deleted(), "non-empty dir: DOSFALSE, nothing freed");
+}
+
+static void test_forcedremove(void)
+{
+	union objectinfo info;
+	SIPTR e;
+	LONG r;
+	ULONG special;
+
+	for (special = 0; special <= SPECIAL_FLUSHED; special++) {
+		reset(); e = 0;
+		memset(&info, 0, sizeof(info));
+		info.deldir.special = special;
+		r = forced_RemoveDirEntry(&info, &e, &gd);
+		CHECK(r == DOSFALSE && e == ERROR_DELETE_PROTECTED && changedirentry_calls == 0, "info id %u: refused (r=%d e=%ld)", special, (int)r, (long)e);
+	}
+	reset(); e = 0;
+	info.file.direntry = &found_de; info.file.dirblock = &found_blk;
+	r = forced_RemoveDirEntry(&info, &e, &gd);
+	CHECK(r == DOSTRUE && changedirentry_calls == 1, "real entry: removed (r=%d)", (int)r);
 }
 
 static void test_deletedir(void)
@@ -421,6 +461,7 @@ static void test_newdir(void)
 int main(void)
 {
 	test_killempty();
+	test_forcedremove();
 	test_deletedir();
 	test_newdir();
 	if (fails) { printf("dir_misc_live: %d FAILED\n", fails); return 1; }

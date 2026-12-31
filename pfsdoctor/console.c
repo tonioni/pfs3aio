@@ -280,7 +280,7 @@ static BOOL OpenVolume(void)
 		volume.writerawblocks = dev_WriteBlocks;
 	}
 
-	if (mode == check)
+	if (mode == check || mode == info)
 		volume.writerawblocks = dev_WriteBlocksDummy;
 
 	return TRUE;

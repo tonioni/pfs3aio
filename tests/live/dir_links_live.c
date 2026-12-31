@@ -34,6 +34,7 @@
  */
 #include <stdio.h>
 #include <stdint.h>
+#include <limits.h>
 #include <string.h>
 #include <signal.h>
 #include <setjmp.h>
@@ -61,7 +62,7 @@ struct direntry {
 	UBYTE next; BYTE type; ULONG anode; ULONG fsize;
 	UWORD creationday, creationminute, creationtick;
 	UBYTE protection, nlength, startofname, pad;
-	ULONG xlink; UWORD xfsizex;			/* stand-ins for the extra fields */
+	ULONG xlink; UWORD xfsizex, xuid, xgid; ULONG xprot;			/* stand-ins for the extra fields */
 };
 struct cachedblock { int dummy; };
 struct cdirblock { ULONG used; struct { ULONG anodenr; } blk; };
@@ -72,12 +73,14 @@ struct deldirinfo { ULONG special; struct volumedata *volume; };
 union objectinfo { struct fileinfo file; struct volumeinfo volume; struct deldirinfo deldir; };
 struct canode { ULONG clustersize, blocknr, next, nr; };
 struct anodechain { int dummy; };
-struct extrafields { ULONG link; ULONG virtualsize; ULONG rollpointer; UWORD fsizex; };
+struct extrafields { ULONG link; UWORD uid, gid; ULONG prot; ULONG virtualsize; ULONG rollpointer; UWORD fsizex; };
+struct rootblock { int reserved_free; };
 typedef struct globaldata {
-	struct volumedata *currentvolume; int fnsize, dirextension, blockshift; ULONG locknr; int indexing;
+	struct volumedata *currentvolume; int fnsize, dirextension, blockshift; ULONG locknr; int indexing; BOOL dirty; struct rootblock *rootblock;
 } globaldata;
 
-static struct { BOOL res_alert; } alloc_data;
+static struct { BOOL res_alert; int tbf_resneed; } alloc_data;
+#define RESERVED_BUFFER 10		/* struct.h */
 #define ReservedAreaIsLocked (alloc_data.res_alert)
 #define FILENAMESIZE (g->fnsize)
 #define BLOCKSHIFT (g->blockshift)
@@ -114,23 +117,33 @@ static BOOL GetAnode(struct canode *a, ULONG nr, globaldata *g)
 	a->clustersize = tab[nr].clustersize; a->blocknr = tab[nr].blocknr; a->next = tab[nr].next; a->nr = nr;
 	return TRUE;
 }
-static BOOL SaveAnode(struct canode *a, ULONG nr, globaldata *g)
+/* the reserved area: a changed block takes a new place, the old one is free again only after an update, which can drop a block from the cache */
+static struct rootblock rb;
+#define room (rb.reserved_free)
+static int full, queued, updates, lost, stale;
+static BOOL SaveAnode(struct canode *a, ULONG nr, globaldata *g)		/* each in an anode block of its own */
 {
-	(void)g;
+	g->dirty = 1;
 	saves++;
+	lost |= !room; room--;
 	tab[nr].clustersize = a->clustersize; tab[nr].blocknr = a->blocknr; tab[nr].next = a->next;
 	return TRUE;
 }
 static BOOL FreeAnode(ULONG nr, globaldata *g) { (void)g; if (nfreed < 8) freed[nfreed] = nr; nfreed++; return TRUE; }
 static void GetExtraFields(struct direntry *d, struct extrafields *x)
-{ memset(x, 0, sizeof(*x)); x->link = d->xlink; x->fsizex = d->xfsizex; }
-static void AddExtraFields(struct direntry *d, struct extrafields *x) { d->xlink = x->link; d->xfsizex = x->fsizex; }
+{ memset(x, 0, sizeof(*x)); x->link = d->xlink; x->fsizex = d->xfsizex; x->uid = d->xuid; x->gid = d->xgid; x->prot = d->xprot; }
+static void AddExtraFields(struct direntry *d, struct extrafields *x) { d->xlink = x->link; d->xfsizex = x->fsizex; d->xuid = x->uid; d->xgid = x->gid; d->xprot = x->prot; }
+static BOOL SetExtraFields(struct fileinfo *f, struct extrafields *x, SIPTR *e, globaldata *g)
+{ (void)e; (void)g; AddExtraFields(f->direntry, x); return TRUE; }
 static ULONG GetDEFileSize32(struct direntry *d, globaldata *g) { (void)g; return d->fsize; }
-static BOOL MakeBlockDirty(struct cachedblock *b, globaldata *g) { (void)b; (void)g; dirty++; return TRUE; }
+#define RTBF_THRESHOLD 256
+#define IsUpdateNeeded(most) (queued > (most) || room < 25)
+static BOOL UpdateDisk(globaldata *g) { if (!g->dirty) return TRUE; g->dirty = 0; room = full; queued = 0; stale = 1; updates++; return TRUE; }
+static BOOL MakeBlockDirty(struct cachedblock *b, globaldata *g) { (void)b; g->dirty = 1; lost |= stale || !room; room--; queued++; dirty++; return TRUE; }
 static BOOL FetchObject(ULONG dir, ULONG anodenr, union objectinfo *r, SIPTR *e, globaldata *g)
 {
 	(void)dir; (void)e; (void)g;
-	fetches++;
+	fetches++; stale = 0;
 	r->file.direntry = &linkent[anodenr]; r->file.dirblock = &fetchblk;
 	return TRUE;
 }
@@ -200,7 +213,7 @@ static void check(int cond, const char *what)
 }
 
 static struct volumedata vol;
-static globaldata gd = { &vol, 31, 1, 9, 1 };
+static globaldata gd = { &vol, 31, 1, 9, 1, 0, 0, &rb };
 static struct direntry master;
 static struct cdirblock masterblk;
 
@@ -212,7 +225,8 @@ static void reset(void)
 	get_calls = saves = fetches = dirty = 0; runaway = 0;
 	removed = makes = adds = changes = detaches = chains = allocs = 0;
 	make_ok = add_ok = chain_ok = alloc_ok = 1;
-	alloc_data.res_alert = 0; vol.metadata_error = 0;
+	alloc_data.res_alert = alloc_data.tbf_resneed = 0; vol.metadata_error = 0;
+	room = full = 100000; queued = updates = lost = stale = 0;
 	newblk.blk.anodenr = 77;
 	memset(&master, 0, sizeof(master));
 	master.next = sizeof(master); master.type = ST_FILE; master.anode = 20; master.fsize = 123456;
@@ -261,6 +275,17 @@ static void test_walks(void)
 	ok = UpdateLinks(&master, &gd);
 	check(ok == FALSE && bounded(), "UpdateLinks: a cyclic chain terminates with FALSE");
 
+	/* each link in a block of its own, with fewer reserved blocks free than links: an update in time */
+	reset(); build_chain(first, 100); master.xlink = first; room = full = 30;
+	ok = UpdateLinks(&master, &gd);
+	check(ok == TRUE && dirty == 100 && !lost, "UpdateLinks: more links than free reserved blocks are all written");
+	updates = gd.dirty = 0; room = 20;
+	ok = UpdateLinks(&master, &gd);
+	check(ok == TRUE && dirty == 100 && !updates, "UpdateLinks: links with the right size need no update");
+	reset(); build_chain(first, 300); master.xlink = first;
+	ok = UpdateLinks(&master, &gd);
+	check(ok == TRUE && updates == 1, "UpdateLinks: one update for more than 256 changed blocks");
+
 	/* UpdateLinkDir: every link of the list gets the new object directory */
 	reset(); build_chain(first, 3); master.xlink = first;
 	ok = UpdateLinkDir(&master, 555, &gd);
@@ -276,6 +301,16 @@ static void test_walks(void)
 	reset(); build_cycle(first, 4, 2); master.xlink = first;
 	ok = UpdateLinkDir(&master, 555, &gd);
 	check(ok == FALSE && bounded(), "UpdateLinkDir: a cyclic chain terminates with FALSE");
+	reset(); build_chain(first, 100); master.xlink = first; room = full = 30;
+	ok = UpdateLinkDir(&master, 555, &gd);
+	check(ok == TRUE && saves == 100 && !lost, "UpdateLinkDir: more links than free reserved blocks are all changed");
+	/* a power cut behind an update in between would leave links to the old directory: none before it must be */
+	for (k = 0; k < 3; k++) {
+		reset(); build_chain(first, 8); master.xlink = first; room = full = 18 - (k == 1); alloc_data.tbf_resneed = k == 2;
+		ok = UpdateLinkDir(&master, 555, &gd);
+		sprintf(msg, "UpdateLinkDir: eight links, %d blocks free, %d for the update: %d updates", full, k == 2, updates);
+		check(ok == TRUE && updates == (k > 0), msg);
+	}
 
 	/* MoveLink: the head (linked-to object) walks the list, a link just changes its own anode */
 	reset(); build_chain(first, 3); master.xlink = first;
@@ -423,7 +458,8 @@ static void test_rollover(void)
 	reset();
 	ok = do_rollover(3, &err);
 	check(ok == DOSTRUE && err == 0 && newentry.fsize == 3 << 9, "CreateRollover: success returns TRUE with the size set");
-	check(nfreed == 0 && detaches == 0 && removed == 0, "CreateRollover: nothing is released on success");
+	check(dirty == 1, "CreateRollover: the block with the size is marked for writing");
+	check(nfreed == 0 && detaches == 1 && removed == 0, "CreateRollover: only the cached chain is released on success");
 
 	reset(); make_ok = 0;
 	ok = do_rollover(3, &err);

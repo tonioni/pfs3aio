@@ -419,6 +419,7 @@ UBYTE *GetFullPath(union objectinfo *basispath, STRPTR filename,
 		switch (parttype)
 		{
 			case ':':
+				*error = ERROR_INVALID_COMPONENT_NAME;
 				success = FALSE;
 				break;
 
@@ -2281,10 +2282,13 @@ BOOL KillEmpty(union objectinfo * parent, globaldata * g)
 	SIPTR error;
 	union objectinfo filefi;
 
-	if (IsVolume(*parent))
+	/* no parent: the packet came without a lock, that is the root */
+	if (!parent || IsVolume(*parent))
 		dirnodenr = ANODE_ROOTDIR;
-	else
+	else if (IsDir(*parent))
 		dirnodenr = parent->file.direntry->anode;
+	else	/* a file or the deldir */
+		return DOSFALSE;
 
 	if (SearchInDir(dirnodenr, "", &filefi, g) > 0 && IsRealDir(filefi))
 		return DeleteDir(&filefi, &error, g);
@@ -2298,7 +2302,8 @@ BOOL KillEmpty(union objectinfo * parent, globaldata * g)
  */
 LONG forced_RemoveDirEntry(union objectinfo *info, SIPTR *error, globaldata * g)
 {
-	if (!info || IsVolume(*info))
+	/* the volume, the deldir and the files in it have no entry */
+	if (!info || (IPTR)info->file.direntry <= SPECIAL_FLUSHED)
 	{
 		*error = ERROR_DELETE_PROTECTED;
 		return DOSFALSE;
@@ -2514,6 +2519,7 @@ BOOL RenameAndMove (union objectinfo *sourcedi, union objectinfo *srcinfo,
 	}
 	else if (*error != ERROR_OBJECT_NOT_FOUND)
 		return DOSFALSE;
+	*error = 0;		/* a free name is no error: res2 of a rename that works is 0 */
 	
 	/* Test if a directory is being renamed to a child of itself. This is so
 	 * if:
@@ -3405,6 +3411,8 @@ BOOL CreateRollover(union objectinfo *dir, STRPTR rollname, ULONG size,
 	/* set real size 
 	 */
 	result->file.direntry->fsize = size << BLOCKSHIFT;
+	MakeBlockDirty((struct cachedblock *)result->file.dirblock, g);
+	DetachAnodeChain(ac, g);
 	return DOSTRUE;
 
 	/* errors */
@@ -3685,6 +3693,7 @@ static struct cdirblock *NewFirstDirBlock(ULONG diranodenr, ULONG parent, global
 {
 	struct canode anode, newanode;
 	struct cdirblock *blk;
+	lockentry_t *le;
 	ULONG newanodenr;
 
 	newanode.clustersize = 1;
@@ -3718,6 +3727,11 @@ static struct cdirblock *NewFirstDirBlock(ULONG diranodenr, ULONG parent, global
 	}
 	if (!SaveAnode(&newanode, newanode.nr, g))
 		return NULL;
+
+	/* an ExNext in the old first block goes on behind it, not at it again */
+	for (le = HeadOf(&g->currentvolume->fileentries); le->le.next; le = (lockentry_t *)le->le.next)
+		if (le->le.anodenr == diranodenr && le->nextanode == diranodenr)
+			le->nextanode = newanodenr;
 	return blk;
 }
 
@@ -5452,7 +5466,7 @@ struct cdirblock *LoadDirBlock(ULONG blocknr, globaldata * g)
 					 */
 					commentoffset = offsetof(struct direntry, startofname) + entry->nlength;
 					if (entry->nlength >= FNSIZE || commentoffset >= next ||
-						(commentlen = *COMMENT(entry)) >= CMSIZE ||
+						(commentlen = *COMMENT(entry)) > CMSIZE ||	/* 19.2 and 20.0 store up to 80 */
 						commentoffset + 1 + commentlen > next)
 					{
 						FreeLRU((struct cachedblock *)dirblk);
@@ -5797,13 +5811,14 @@ BOOL UpdateLinks(struct direntry *object, globaldata * g)
 	struct canode linklist;
 	union objectinfo loi;
 	struct extrafields extrafields;
-	ULONG linknr;
+	ULONG linknr, size;
 	SIPTR error;
 	struct anodewalk walk;
 
 	ENTER("UpdateLinks");
 	GetExtraFields(object, &extrafields);
 	linknr = extrafields.link;
+	size = GetDEFileSize32(object, g);
 	walk.mark = 0;
 	walk.steps = 0;
 	while (linknr)
@@ -5812,8 +5827,14 @@ BOOL UpdateLinks(struct direntry *object, globaldata * g)
 			return FALSE;
 		if (!FetchObject(linklist.blocknr, linklist.nr, &loi, &error, g))
 			return FALSE;
-		loi.file.direntry->fsize = GetDEFileSize32(object, g);
-		MakeBlockDirty((struct cachedblock *)loi.file.dirblock, g);
+		if (loi.file.direntry->fsize != size)
+		{
+			loi.file.direntry->fsize = size;
+			MakeBlockDirty((struct cachedblock *)loi.file.dirblock, g);
+		}
+		/* each link can be in another block: more of them than are free cannot be updated at once */
+		if (IsUpdateNeeded(RTBF_THRESHOLD))
+			UpdateDisk(g);
 		linknr = linklist.next;
 	}
 	return TRUE;
@@ -6017,6 +6038,10 @@ static BOOL UpdateLinkDir(struct direntry *object, ULONG newdiran, globaldata * 
 		linklist.clustersize = newdiran;
 		if (!SaveAnode(&linklist, linklist.nr, g))
 			return FALSE;
+		/* this is a delete: it has to work without room for all of them, as SetDirParent. No update
+		 * before it must be: a power cut behind one leaves links that name the old directory */
+		if (g->rootblock->reserved_free < RESERVED_BUFFER + alloc_data.tbf_resneed)
+			UpdateDisk(g);
 		linknr = linklist.next;
 	}
 	return TRUE;
@@ -6167,6 +6192,8 @@ static struct deldirentry *SearchInDeldir(STRPTR delname, union objectinfo *resu
 		return FALSE;
 	}
 
+	LOCK(dblk);		/* IsDelfileValid reads other blocks */
+
 	offset = slotnr % DELENTRIES_PER_BLOCK;
 
 	dde = &dblk->blk.entries[offset];
@@ -6182,7 +6209,6 @@ static struct deldirentry *SearchInDeldir(STRPTR delname, union objectinfo *resu
 
 		result->delfile.special = SPECIAL_DELFILE;
 		result->delfile.slotnr  = slotnr;
-		LOCK(dblk);
 		return dde;
 	}
 
@@ -6197,6 +6223,7 @@ static BOOL IsDelfileValid(struct deldirentry *dde, struct cdeldirblock *ddblk, 
 	struct canode anode;
 	struct anodewalk walk;
 	LONG taken;
+	ULONG anodenr;
 
 	/* check if deldirentry actually used */
 	if (!dde->anodenr)
@@ -6213,11 +6240,14 @@ static BOOL IsDelfileValid(struct deldirentry *dde, struct cdeldirblock *ddblk, 
 			goto inconsistent;
 		if (taken)
 		{
-			/* free attached anodechain */
-			if (!FreeAnodesInChain(dde->anodenr, g))
-				goto inconsistent;
+			/* free attached anodechain. That can commit on the way: with the entry
+			 * still there a new file could get these anodes after a power cut,
+			 * and lose them here the next time */
+			anodenr = dde->anodenr;
 			dde->anodenr = 0;
 			MakeBlockDirty((struct cachedblock *)ddblk, g);
+			if (!FreeAnodesInChain(anodenr, g))
+				goto inconsistent;
 			return FALSE;
 		}
 		if (!anode.next)
@@ -6722,6 +6752,10 @@ ULONG SetDeldir(int nbr, globaldata *g)
 	if (nbr < 0 || nbr > MAXDELDIR_BLOCKS)
 		return ERROR_BAD_NUMBER;
 
+	/* no extension (no room for one at mount), or a damaged size */
+	if (!rext || rext->blk.deldirsize > MAXDELDIR_BLOCKS)
+		return PFS_ERROR_INCONSISTENT;
+
 	/* check if there are locks on any deldir, delfile */
 	for (list = HeadOf(&g->currentvolume->fileentries); list->next; list=list->next)
 	{
@@ -6732,18 +6766,29 @@ ULONG SetDeldir(int nbr, globaldata *g)
 	if (!UpdateDisk(g) && g->dirty)
 		return PFS_ERROR_INCONSISTENT;
 
-	for (i = nbr; i < rext->blk.deldirsize; i++)
+	/* free unwanted deldir blocks, and only then the anodes of their files.
+	 * That can commit on the way: with the block still there a new file could
+	 * get these anodes after a power cut, and lose them here the next time.
+	 * ResToBeFreed, not FreeReservedBlock: the committed rootblockextension
+	 * still references the block until the next update, so it must not become
+	 * allocatable before that update's rootblock write (state overlap). A
+	 * block that is no deldir block can be anything: it stays allocated
+	 */
+	for (i = rext->blk.deldirsize - 1; i >= nbr; i--)
 	{
 		if ((ddblk = GetDeldirBlock(i, g)))
 		{
-			for (j = 0; j < DELENTRIES_PER_BLOCK; j++)
-			{
-				if (ddblk->blk.entries[j].anodenr)
-				{
-					FreeAnodesInChain(ddblk->blk.entries[j].anodenr, g);
-					ddblk->blk.entries[j].anodenr = 0;
-				}
-			}
+			LOCK(ddblk);	/* FreeAnodesInChain reads other blocks */
+			ResToBeFreed(rext->blk.deldir[i], g);
+		}
+		rext->blk.deldir[i] = 0;
+		rext->blk.deldirsize = i;
+		rext->blk.deldirroving = 0;
+		MakeBlockDirty((struct cachedblock *)rext, g);
+		for (j = 0; ddblk && j < DELENTRIES_PER_BLOCK; j++)
+		{
+			if (ddblk->blk.entries[j].anodenr)
+				FreeAnodesInChain(ddblk->blk.entries[j].anodenr, g);
 		}
 	}
 
@@ -6756,21 +6801,12 @@ ULONG SetDeldir(int nbr, globaldata *g)
 		// i.p.v. FreeLRU((struct cachedblock *)ddblk, g);
 	}
 
-	/* free unwanted deldir blocks. ResToBeFreed, not FreeReservedBlock:
-	 * the committed rootblockextension still references these blocks
-	 * until the next update, so they must not become allocatable before
-	 * that update's rootblock write (state overlap)
+	/* allocate wanted ones, but leave the free blocks that the update needs. The
+	 * first one is always tried: an old volume is not mounted without it
 	 */
-	for (i = nbr; i < rext->blk.deldirsize; i++)
-	{
-		ResToBeFreed(rext->blk.deldir[i], g);
-		rext->blk.deldir[i] = 0;
-	}
-
-	/* allocate wanted ones */
 	for (i = rext->blk.deldirsize; i < nbr; i++)
 	{
-		if (!NewDeldirBlock(i,g))
+		if ((i && g->rootblock->reserved_free <= RESFREE_THRESHOLD) || !NewDeldirBlock(i,g))
 		{
 			nbr = i;
 			error = ERROR_DISK_FULL;
@@ -6786,8 +6822,11 @@ ULONG SetDeldir(int nbr, globaldata *g)
 	else
 		rext->blk.deldirroving = 0;
 
-	/* enable/disable */
+	/* enable/disable. A volume that had no deldir lacks the options, and so
+	 * does one whose rootblock pfsdoctor made: the next mount looks at them
+	 */
 	rext->blk.deldirsize = nbr;
+	g->rootblock->options |= MODE_DELDIR | MODE_SUPERDELDIR;
 	g->deldirenabled = (nbr > 0);
 
 	MakeBlockDirty((struct cachedblock *)rext, g);
