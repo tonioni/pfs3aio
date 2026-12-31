@@ -57,6 +57,8 @@
 #include "doctor.h"
 
 long __stack = 30*1024;
+extern void __stkinit(void);
+void (*const __stkinit_ref)(void) = __stkinit;	/* without it libnix ignores __stack */
 extern struct Window *CheckRepairWnd;
 
 /**************************************
