@@ -3689,6 +3689,7 @@ static struct cdirblock *NewFirstDirBlock(ULONG diranodenr, ULONG parent, global
 {
 	struct canode anode, newanode;
 	struct cdirblock *blk;
+	lockentry_t *le;
 	ULONG newanodenr;
 
 	newanode.clustersize = 1;
@@ -3722,6 +3723,11 @@ static struct cdirblock *NewFirstDirBlock(ULONG diranodenr, ULONG parent, global
 	}
 	if (!SaveAnode(&newanode, newanode.nr, g))
 		return NULL;
+
+	/* an ExNext in the old first block goes on behind it, not at it again */
+	for (le = HeadOf(&g->currentvolume->fileentries); le->le.next; le = (lockentry_t *)le->le.next)
+		if (le->le.anodenr == diranodenr && le->nextanode == diranodenr)
+			le->nextanode = newanodenr;
 	return blk;
 }
 
