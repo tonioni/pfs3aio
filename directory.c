@@ -419,6 +419,7 @@ UBYTE *GetFullPath(union objectinfo *basispath, STRPTR filename,
 		switch (parttype)
 		{
 			case ':':
+				*error = ERROR_INVALID_COMPONENT_NAME;
 				success = FALSE;
 				break;
 
