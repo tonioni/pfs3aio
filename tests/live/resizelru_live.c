@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <stddef.h>
 #include "live.h"
 
 typedef void *APTR;
@@ -132,7 +133,15 @@ static int is_live(void *p, size_t *size, ULONG *flags)
 	return 0;
 }
 
-static void DecoupleBlock(struct cachedblock *b, globaldata *g) { nflush++; b->next = b->prev = NULL; b->used = 0; b->changeflag = 0; }
+static void DecoupleBlock(struct cachedblock *b, globaldata *g)
+{
+	struct lru_cachedblock *next = ((struct lru_cachedblock *)g->glob_lrudata.LRUqueue.mlh_TailPred)->prev;
+
+	/* the anode block found while this one was written out is the one that goes next */
+	if (next->prev)
+		g->glob_anodedata.recent[nflush % 8] = &next->cblk;
+	nflush++; b->next = b->prev = NULL; b->used = 0; b->changeflag = 0;
+}
 static void UpdateDatestamp(struct cachedblock *b, globaldata *g) {}
 static ULONG RawWrite(UBYTE *d, ULONG n, ULONG blk, globaldata *g) { return 0; }
 static void ResToBeFreed(ULONG blk, globaldata *g) {}
@@ -243,6 +252,9 @@ static void expect_resize(const char *name, LONG request, LONG want)
 	LONG r = ResizeLRU(&G, request);
 	CHECK(r == want, "%s: ResizeLRU(%ld) returned %ld, expected %ld", name, (long)request, (long)r, (long)want);
 	consistent(name, want);
+	for (r = 0; r < 8; r++)
+		CHECK(!G.glob_anodedata.recent[r] || is_live((UBYTE *)G.glob_anodedata.recent[r] - offsetof(struct lru_cachedblock, cblk), NULL, NULL),
+			  "%s: a freed buffer is remembered", name);
 }
 
 /* move the first n pool entries into the queue (as cache blocks in use) */
