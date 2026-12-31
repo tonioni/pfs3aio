@@ -146,6 +146,18 @@ error_t c_WriteBlock(uint8 *data, uint32 bloknr, uint32 bytes)
 	return error;
 }
 
+/* The lines are aligned to the start of the disk: the first one can begin in
+ * the partition before this one, which is mounted and changes its blocks
+ */
+static error_t WriteCacheLine(struct cacheline *cl)
+{
+	uint32 skip = 0;
+
+	if (cl->blocknr < volume.firstblock)
+		skip = volume.firstblock - cl->blocknr;
+	return volume.writerawblocks(cl->data + skip*volume.blocksize, cache.linesize - skip, cl->blocknr + skip);
+}
+
 /* (private) locale function to search a cacheline 
  */
 static struct cacheline *c_GetCacheLine(uint32 bloknr)
@@ -184,7 +196,7 @@ static struct cacheline *c_GetCacheLine(uint32 bloknr)
 			if (!cl->dirty)
 				break;
 
-			error = volume.writerawblocks(cl->data, cache.linesize, cl->blocknr);
+			error = WriteCacheLine(cl);
 			if (!error)
 			{
 				cl->dirty = false;
@@ -222,7 +234,7 @@ void UpdateCache(void)
 	{
 		if (cl->dirty)
 		{
-			error = volume.writerawblocks(cl->data, cache.linesize, cl->blocknr);
+			error = WriteCacheLine(cl);
 			if (error)
 				adderror("write error");
 		}
