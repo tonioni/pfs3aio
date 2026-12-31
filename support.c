@@ -128,7 +128,6 @@ VOID *AllocMemR (ULONG size, ULONG flags, globaldata *g)
 
 static void OutOfMemory (globaldata *g)
 {
-	FreeUnusedResources (g->currentvolume, g);
 	NormalErrorMsg (AFS_ERROR_PLEASE_FREE_MEM, NULL, 1);	// I MUST have memory!
 }
 
