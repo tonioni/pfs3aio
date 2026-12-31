@@ -987,6 +987,12 @@ static SIPTR dd_SeekRead(struct DosPacket *pkt, globaldata * g)
 
 	if (pkt->dp_Type == ACTION_READ)
 	{
+		/* as ULONG it is the whole rest of the file, however small the buffer is */
+		if ((LONG)pkt->dp_Arg3 < 0)
+		{
+			pkt->dp_Res2 = ERROR_BAD_NUMBER;
+			return -1;
+		}
 		return (LONG)ReadFromObject((fileentry_t *) listentry,
 									(UBYTE *)pkt->dp_Arg2, (ULONG)pkt->dp_Arg3,
 									&pkt->dp_Res2, g);
@@ -1030,6 +1036,12 @@ static SIPTR dd_WriteSFS(struct DosPacket *pkt, globaldata * g)
 
 	if (pkt->dp_Type == ACTION_WRITE)
 	{
+		/* the -1 of a failed Read() written on: as ULONG it is 4 GB to copy */
+		if ((LONG)pkt->dp_Arg3 < 0)
+		{
+			pkt->dp_Res2 = ERROR_BAD_NUMBER;
+			return -1;
+		}
 		return (LONG)WriteToObject((fileentry_t *)listentry,
 								   (UBYTE *)pkt->dp_Arg2, (ULONG)pkt->dp_Arg3,
 								   &pkt->dp_Res2, g);
