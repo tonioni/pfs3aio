@@ -12,6 +12,10 @@
 
 #define TEMPLATE "VOLUME/A,ON/S,OFF/S,REINDEX/S"
 #define ACTION_SET_INDEXING 2224
+
+long __stack = 16*1024;	/* WalkTree goes a level deeper with each drawer */
+extern void __stkinit(void);
+void (*const __stkinit_ref)(void) = __stkinit;	/* without it libnix ignores __stack */
 #define ID_PFS2_DISK	(0x50465302L)	/*	'PFS\2' */
 
 UBYTE *version = "$VER: SetIndexing " SETINDEXING_REVISION " (" SETINDEXING_DATE ")";
@@ -49,7 +53,7 @@ static void Status(const char *fmt, LONG a, BOOL end)
 
 /* libnix stdio would exit on Ctrl-C inside printf, with the locks of the
  * walk still held: Break() checks it between directories instead */
-void __chkabort(void)
+void __stdargs __chkabort(void)
 {
 }
 
