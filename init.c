@@ -759,11 +759,20 @@ static void DoPostponed (struct volumedata *volume, globaldata *g)
   struct crootblockextension *rext;
   struct anodechain *achain;
   struct postponed_op *postponed;
+  struct canode anode;
 
+	/* on a write protected medium it is left for a later mount */
 	rext = volume->rblkextension;
-	if (rext)
+	if (rext && g->diskstate != ID_WRITE_PROTECTED)
 	{
 		postponed = &rext->blk.tobedone;
+
+		/* no operation names an unreadable anode or a directory (its block is
+		 * reserved): that is damage, dropped instead of refusing the volume */
+		if (postponed->operation_id && (!GetAnode (&anode, postponed->argument1, g) ||
+			(anode.blocknr >= volume->rootblk->firstreserved &&
+			 anode.blocknr <= volume->rootblk->lastreserved)))
+			postponed->operation_id = 0;
 
 		switch (postponed->operation_id)
 		{

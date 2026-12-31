@@ -4,7 +4,7 @@
  * "blocks done" counter read from disk (rootblock extension, tobedone).
  * A corrupt counter must neither wrap the free-block counters nor stop the
  * volume from mounting with a trustworthy state. Lifts the real DoPostponed
- * (init.c); everything it calls (GetAnodeChain, FreeBlocksAC,
+ * (init.c); everything it calls (GetAnode, GetAnodeChain, FreeBlocksAC,
  * DetachAnodeChain, FreeAnodesInChain) is a mock that records its calls.
  * Proven:
  *   - PP_FREEBLOCKS_KEEP with argument3 > clean_blocksfree (boundary: ==
@@ -17,11 +17,11 @@
  *   - alloc_available saturates at 0 when argument3 >= alloc_available
  *     (== , +1, far above) and is exact just below that;
  *   - failure paths (no anodechain, FreeBlocksAC fails) flag the volume and
- *     never leak the attached chain; the other operations keep working.
- *
- * The early checks in Initialize (short DosEnvec, bad SizeBlock, MaxTransfer
- * default, allocator pointers, AddToFSResource guard) are in
- * initialize_live.c.
+ *     never leak the attached chain; the other operations keep working;
+ *   - an operation on an anode that cannot be read, or whose block lies in
+ *     the reserved area (first and last reserved block included), is
+ *     dropped: nothing freed or flagged; just outside the area it is done;
+ *   - on a write protected medium the operation is left for a later mount.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -32,6 +32,7 @@
 #define PP_FREEBLOCKS_FREE 1
 #define PP_FREEBLOCKS_KEEP 2
 #define PP_FREEANODECHAIN 3
+#define ID_WRITE_PROTECTED 80
 
 struct postponed_op {
     ULONG operation_id;
@@ -39,14 +40,19 @@ struct postponed_op {
     ULONG argument2;
     ULONG argument3;
 };
-struct crootblockextension { struct { struct postponed_op tobedone; } blk; };
-struct volumedata { struct crootblockextension *rblkextension; BOOL metadata_error; };
+struct crootblockextension { struct { struct postponed_op tobedone; ULONG fnsize; } blk; };
+typedef struct rootblock { ULONG firstreserved, lastreserved, options; } rootblock_t;
+struct volumedata { struct crootblockextension *rblkextension; BOOL metadata_error; struct rootblock *rootblk; ULONG reindexdir, reindexanchor, reindexnext; };
+struct canode { ULONG clustersize, blocknr, next, nr; };
 struct anodechain { int id; };
 enum freeblocktype { keepanodes, freeanodes };
 
 typedef struct globaldata {
     struct { ULONG clean_blocksfree, alloc_available; } glob_allocdata;
     BOOL dirty;
+    ULONG diskstate;
+    struct rootblock *rootblock;
+    int uip, harddiskmode, anodesplitmode, dirextension, supermode, fnsize, largefile, indexing;
 } globaldata;
 #define alloc_data (g->glob_allocdata)
 
@@ -57,6 +63,13 @@ static ULONG get_arg, free_size, fac_arg;
 static struct anodechain *free_chain, *detach_chain;
 static enum freeblocktype free_type;
 
+/* the anode a postponed operation names: its block, 0 = cannot be read */
+static ULONG anode_block = 5000;
+static BOOL GetAnode(struct canode *anode, ULONG anodenr, globaldata *g)
+{
+    anode->blocknr = anode_block; anode->clustersize = 1; anode->next = 0; anode->nr = anodenr;
+    return anode_block != 0;
+}
 static struct anodechain *GetAnodeChain(ULONG anodenr, globaldata *g)
 {
     get_calls++; get_arg = anodenr;
@@ -86,6 +99,7 @@ static void check(int ok, const char *what)
 
 static struct crootblockextension ext;
 static struct volumedata vol;
+static struct rootblock root = { 2, 1001 };
 static globaldata gdata;
 static globaldata *g = &gdata;
 
@@ -101,6 +115,7 @@ static void setup(ULONG op, ULONG a1, ULONG a2, ULONG a3, ULONG clean, ULONG ava
     ext.blk.tobedone.argument2 = a2;
     ext.blk.tobedone.argument3 = a3;
     vol.rblkextension = &ext;
+    vol.rootblk = &root;
     g->glob_allocdata.clean_blocksfree = clean;
     g->glob_allocdata.alloc_available = avail;
 }
@@ -226,6 +241,44 @@ int main(void)
     DoPostponed(&vol, g);
     check(vol.metadata_error && g->dirty && ext.blk.tobedone.operation_id == PP_FREEANODECHAIN,
           "ANODECHAIN fails: not flagged");
+
+    /* an operation on the anode of a directory (its block lies in the reserved
+     * area 2..1001) or on an anode that cannot be read (block 0 in the mock) is
+     * dropped: nothing freed, nothing flagged, cleared */
+    {
+        static const ULONG ops[] = { PP_FREEBLOCKS_FREE, PP_FREEBLOCKS_KEEP, PP_FREEANODECHAIN };
+        static const ULONG in[] = { 2, 500, 1001, 0 }, out[] = { 1, 1002, 0xFFFFFFFFu };
+        int o, b;
+
+        for (o = 0; o < 3; o++)
+        {
+            for (b = 0; b < 4; b++)
+            {
+                setup(ops[o], 6, 9, 3, 50, 50);
+                anode_block = in[b];
+                DoPostponed(&vol, g);
+                check(!vol.metadata_error && !g->dirty && cleared() && !get_calls && !free_calls && !fac_calls &&
+                      alloc_data.clean_blocksfree == 50 && alloc_data.alloc_available == 50,
+                      "operation on a directory anode or one that cannot be read: not dropped");
+            }
+            for (b = 0; b < 3; b++)
+            {
+                setup(ops[o], 6, 9, 3, 50, 50);
+                anode_block = out[b];
+                DoPostponed(&vol, g);
+                check(cleared() && free_calls + fac_calls == 1, "operation on a file anode: not carried out");
+            }
+        }
+        anode_block = 5000;
+    }
+
+    /* a medium that cannot be written */
+    setup(PP_FREEBLOCKS_KEEP, 77, 9, 3, 50, 50);
+    g->diskstate = ID_WRITE_PROTECTED;
+    DoPostponed(&vol, g);
+    check(!vol.metadata_error && !g->dirty && get_calls == 0 && free_calls == 0 &&
+          alloc_data.clean_blocksfree == 50 && ext.blk.tobedone.operation_id == PP_FREEBLOCKS_KEEP,
+          "write protected medium: the operation was not left alone");
 
     /* nothing pending / no extension */
     setup(0, 0, 0, 0, 50, 50);
