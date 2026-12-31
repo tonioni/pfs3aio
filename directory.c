@@ -2519,6 +2519,7 @@ BOOL RenameAndMove (union objectinfo *sourcedi, union objectinfo *srcinfo,
 	}
 	else if (*error != ERROR_OBJECT_NOT_FOUND)
 		return DOSFALSE;
+	*error = 0;		/* a free name is no error: res2 of a rename that works is 0 */
 	
 	/* Test if a directory is being renamed to a child of itself. This is so
 	 * if:
