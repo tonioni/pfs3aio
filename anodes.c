@@ -671,8 +671,16 @@ static struct canodeblock *big_GetAnodeBlock (UWORD seqnr, globaldata *g)
 		return NULL;
 	}
 
-	/* check cache */
+	/* check cache; the block of another seqnr: two index entries name it */
 	ablock = (struct canodeblock *)CheckCache (volume->anblks, HASHM_ANODE, blocknr, g);
+	if (ablock && ablock->blk.seqnr != seqnr)
+	{
+		ULONG args[2];
+		args[0] = ablock->blk.id;
+		args[1] = blocknr;
+		ErrorMsg (AFS_ERROR_DNV_WRONG_ANID, args, g);
+		return NULL;
+	}
 	if (ablock)
 		return andata.recent[seqnr & (ANBLK_RECENT - 1)] = ablock;
 
@@ -762,13 +770,14 @@ static struct canodeblock *big_NewAnodeBlock (UWORD seqnr, globaldata *g)
 
 	blok->volume     = volume;
 	blok->blocknr    = blocknr;
-	blok->used       = FALSE;
+	LOCK(blok);		/* a superblock read by MakeBlockDirty may not take its place */
 	blok->blk.id     = ABLKID;
 	blok->blk.seqnr  = seqnr;
 	blok->changeflag = TRUE;
 	Hash(blok, volume->anblks, HASHM_ANODE);
 	MakeBlockDirty((struct cachedblock *)indexblock, g);
 	indexblock->used = oldlock;         // unlock block
+	blok->used       = FALSE;
 
 	return blok;
 }
@@ -1174,39 +1183,30 @@ static void MakeAnodeBitmap (BOOL formatting, globaldata *g)
 	}
 	else
 	{
-		if (g->supermode)
+		if (g->supermode && !g->currentvolume->rblkextension)
+			goto error;
+		/* the last anode block is the last entry of the last index block that
+		 * can be read and is not empty: an empty superblock or index block is
+		 * left when allocating the block below it failed, garbage in a slot
+		 * behind the last superblock costs a requester, not the volume */
+		for (s = g->supermode ? MAXSUPER : 0; s >= 0; s--)
 		{
-			if (!g->currentvolume->rblkextension)
-				goto error;
-			for (s=MAXSUPER; s >= 0 && !g->currentvolume->rblkextension->blk.superindex[s]; s--);
-			if (s < 0)
-				goto error;
-				
-			sblk = GetSuperBlock (s, g);
-
-			DBERR(if (!sblk) ErrorTrace(1, "MakeAnodeBitmap", "ERR: GetSuperBlock returned NULL!. %ld\n", s));
-			if (!sblk)
-				goto error;
-
-			i = LastIndex(sblk->blk.index, andata.indexperblock);
+			if (!g->supermode)
+				for (i=MAXSMALLINDEXNR; i >= 0 && !g->rootblock->idx.small.indexblocks[i]; i--);
+			else if (g->currentvolume->rblkextension->blk.superindex[s] &&
+				(sblk = GetSuperBlock (s, g)))
+				i = LastIndex(sblk->blk.index, andata.indexperblock);
+			else
+				continue;
+			for (; i >= 0; i--)
+				if ((iblk = GetIndexBlock (s * andata.indexperblock + i, g)) &&
+					(j = LastIndex(iblk->blk.index, andata.indexperblock)) >= 0)
+					goto found;
 		}
-		else
-		{
-			for (s=0, i=MAXSMALLINDEXNR; i >= 0 && !g->rootblock->idx.small.indexblocks[i]; i--);
-		}
-
-		if (i < 0)
-			goto error;
-		iblk = GetIndexBlock (s * andata.indexperblock + i, g);
-
-		DBERR(if (!iblk) ErrorTrace(1, "MakeAnodeBitmap", "ERR: GetIndexBlock returned NULL!. %ld %ld\n", s, i));
-		if (!iblk)
-			goto error;
-
-		j = LastIndex(iblk->blk.index, andata.indexperblock);
-		if (j < 0)
-			goto error;
+		goto error;
 	}
+
+found:
 
 	if (g->supermode)
 	{
