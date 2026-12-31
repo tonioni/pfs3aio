@@ -5462,7 +5462,7 @@ struct cdirblock *LoadDirBlock(ULONG blocknr, globaldata * g)
 					 */
 					commentoffset = offsetof(struct direntry, startofname) + entry->nlength;
 					if (entry->nlength >= FNSIZE || commentoffset >= next ||
-						(commentlen = *COMMENT(entry)) >= CMSIZE ||
+						(commentlen = *COMMENT(entry)) > CMSIZE ||	/* 19.2 and 20.0 store up to 80 */
 						commentoffset + 1 + commentlen > next)
 					{
 						FreeLRU((struct cachedblock *)dirblk);
