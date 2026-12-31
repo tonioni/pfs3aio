@@ -440,22 +440,15 @@ BOOL _ChangeAccessMode(listentry_t *file, LONG mode, SIPTR *error, globaldata *g
 	}
 
 	// -IV- otherwise: check for accessconflict
-	MinRemove(file);	// prevents access conflict on itself 
 	file->type.flags.access = newmode;
-	file->lock.fl_Access = (newmode > 1) ? EXCLUSIVE_LOCK : SHARED_LOCK;
-	if (!AccessConflict(file))
-	{
-		MinAddHead(&file->volume->fileentries, file);
-		return DOSTRUE;
-	}
-	else
+	if (AccessConflict(file))
 	{
 		file->type.flags.access = oldmode;
-		file->lock.fl_Access = (oldmode > 1) ? EXCLUSIVE_LOCK : SHARED_LOCK;
-		MinAddHead(&file->volume->fileentries, file);
 		*error = ERROR_OBJECT_IN_USE;
 		return DOSFALSE;
 	}
+	file->lock.fl_Access = EXCLUSIVE_LOCK;
+	return DOSTRUE;
 }
 
 /**********************************************************************/
@@ -495,8 +488,10 @@ BOOL AccessConflict (listentry_t *entry)
 	volume  = entry->volume;
 
 	// -II- zoek locks naar zelfde object
-	for(fe = HeadOf(&volume->fileentries); fe->next; fe=fe->next) 
+	for(fe = HeadOf(&volume->fileentries); fe->next; fe=fe->next)
 	{
+		if(fe == entry)		// _ChangeAccessMode: already in the list
+			continue;
 		if(fe->type.flags.type == ETF_VOLUME)
 		{
 			if(entry->type.flags.type == ETF_VOLUME &&
