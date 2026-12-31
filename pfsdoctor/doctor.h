@@ -67,7 +67,7 @@ typedef ULONG IPTR;
 #define FILENAMESIZE 32
 #define DNSIZE 32
 #define CMSIZE 80
-#define MAX_ENTRYSIZE (sizeof(struct direntry) + FILENAMESIZE + CMSIZE + 32)
+#define MAX_ENTRYSIZE 256	/* the length of a direntry is a byte */
 #define LONGS_PER_BMB ((rbl->reserved_blksize/4)-3)
 #define INDEX_PER_BLOCK ((rbl->reserved_blksize - 3*4) / sizeof(LONG))
 #define ANODES_PER_BLOCK ((rbl->reserved_blksize - 4*4) / sizeof(anode_t))
