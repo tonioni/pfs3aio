@@ -1844,29 +1844,16 @@ static SIPTR dd_ReadLink(struct DosPacket *pkt, globaldata * g)
 		 *  "normal/dirs/softlink/unparsed/stuff"
 		 *                       ^
 		 * To determine the prefix cut position, walk backwards
-		 * until '/ is found. If no '/' is met before we reach the
-		 * path beginning, check if ':' was present in the path. If
-		 * so that is the prefix.
+		 * to the character behind a '/'. If there is none before we
+		 * reach the path beginning, check if ':' was present in the
+		 * path. If so that is the prefix.
 		 */
-		for (prefixptr = g->unparsed - 1;
-		     prefixptr > fullname;
+		for (prefixptr = g->unparsed;
+		     prefixptr > fullname && prefixptr[-1] != '/';
 		     prefixptr--)
-		{
-			if (*prefixptr == '/')
-			{
-				prefixptr++;
-				break;
-			}
-		}
-		if (prefixptr == fullname) /* no '/' was found ? */
-		{
-			/* If the path includes a volume/device ("foo:"),
-			 * fullname is the prefix cut position, else no
-			 * prefix is specified.
-			 */
-			if (fullname == (char *)pkt->dp_Arg2)
-				prefixptr = 0;
-		}
+			;
+		if (prefixptr == (char *)pkt->dp_Arg2)
+			prefixptr = NULL;
  	}
  
 	/* Terminate to get the prefix, if any */
