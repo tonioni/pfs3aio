@@ -161,6 +161,10 @@ do {                                                                   \
 			*error = ERROR_NO_DISK;                                 \
 			return DOSFALSE;                                        \
 		}                                                           \
+		/* no lock is the root of the current volume: a change    \
+		 * has to pass its write protection as well */             \
+		if (access && !CheckVolume (g->currentvolume, access, error, g)) \
+			return DOSFALSE;                                        \
 		fi = NULL;                                                  \
 	}                                                               \
 } while (0)
