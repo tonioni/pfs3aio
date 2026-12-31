@@ -6191,6 +6191,8 @@ static struct deldirentry *SearchInDeldir(STRPTR delname, union objectinfo *resu
 		return FALSE;
 	}
 
+	LOCK(dblk);		/* IsDelfileValid reads other blocks */
+
 	offset = slotnr % DELENTRIES_PER_BLOCK;
 
 	dde = &dblk->blk.entries[offset];
@@ -6206,7 +6208,6 @@ static struct deldirentry *SearchInDeldir(STRPTR delname, union objectinfo *resu
 
 		result->delfile.special = SPECIAL_DELFILE;
 		result->delfile.slotnr  = slotnr;
-		LOCK(dblk);
 		return dde;
 	}
 
@@ -6221,6 +6222,7 @@ static BOOL IsDelfileValid(struct deldirentry *dde, struct cdeldirblock *ddblk, 
 	struct canode anode;
 	struct anodewalk walk;
 	LONG taken;
+	ULONG anodenr;
 
 	/* check if deldirentry actually used */
 	if (!dde->anodenr)
@@ -6237,11 +6239,14 @@ static BOOL IsDelfileValid(struct deldirentry *dde, struct cdeldirblock *ddblk, 
 			goto inconsistent;
 		if (taken)
 		{
-			/* free attached anodechain */
-			if (!FreeAnodesInChain(dde->anodenr, g))
-				goto inconsistent;
+			/* free attached anodechain. That can commit on the way: with the entry
+			 * still there a new file could get these anodes after a power cut,
+			 * and lose them here the next time */
+			anodenr = dde->anodenr;
 			dde->anodenr = 0;
 			MakeBlockDirty((struct cachedblock *)ddblk, g);
+			if (!FreeAnodesInChain(anodenr, g))
+				goto inconsistent;
 			return FALSE;
 		}
 		if (!anode.next)
@@ -6760,18 +6765,29 @@ ULONG SetDeldir(int nbr, globaldata *g)
 	if (!UpdateDisk(g) && g->dirty)
 		return PFS_ERROR_INCONSISTENT;
 
-	for (i = nbr; i < rext->blk.deldirsize; i++)
+	/* free unwanted deldir blocks, and only then the anodes of their files.
+	 * That can commit on the way: with the block still there a new file could
+	 * get these anodes after a power cut, and lose them here the next time.
+	 * ResToBeFreed, not FreeReservedBlock: the committed rootblockextension
+	 * still references the block until the next update, so it must not become
+	 * allocatable before that update's rootblock write (state overlap). A
+	 * block that is no deldir block can be anything: it stays allocated
+	 */
+	for (i = rext->blk.deldirsize - 1; i >= nbr; i--)
 	{
 		if ((ddblk = GetDeldirBlock(i, g)))
 		{
-			for (j = 0; j < DELENTRIES_PER_BLOCK; j++)
-			{
-				if (ddblk->blk.entries[j].anodenr)
-				{
-					FreeAnodesInChain(ddblk->blk.entries[j].anodenr, g);
-					ddblk->blk.entries[j].anodenr = 0;
-				}
-			}
+			LOCK(ddblk);	/* FreeAnodesInChain reads other blocks */
+			ResToBeFreed(rext->blk.deldir[i], g);
+		}
+		rext->blk.deldir[i] = 0;
+		rext->blk.deldirsize = i;
+		rext->blk.deldirroving = 0;
+		MakeBlockDirty((struct cachedblock *)rext, g);
+		for (j = 0; ddblk && j < DELENTRIES_PER_BLOCK; j++)
+		{
+			if (ddblk->blk.entries[j].anodenr)
+				FreeAnodesInChain(ddblk->blk.entries[j].anodenr, g);
 		}
 	}
 
@@ -6784,21 +6800,12 @@ ULONG SetDeldir(int nbr, globaldata *g)
 		// i.p.v. FreeLRU((struct cachedblock *)ddblk, g);
 	}
 
-	/* free unwanted deldir blocks. ResToBeFreed, not FreeReservedBlock:
-	 * the committed rootblockextension still references these blocks
-	 * until the next update, so they must not become allocatable before
-	 * that update's rootblock write (state overlap)
+	/* allocate wanted ones, but leave the free blocks that the update needs. The
+	 * first one is always tried: an old volume is not mounted without it
 	 */
-	for (i = nbr; i < rext->blk.deldirsize; i++)
-	{
-		ResToBeFreed(rext->blk.deldir[i], g);
-		rext->blk.deldir[i] = 0;
-	}
-
-	/* allocate wanted ones */
 	for (i = rext->blk.deldirsize; i < nbr; i++)
 	{
-		if (!NewDeldirBlock(i,g))
+		if ((i && g->rootblock->reserved_free <= RESFREE_THRESHOLD) || !NewDeldirBlock(i,g))
 		{
 			nbr = i;
 			error = ERROR_DISK_FULL;
@@ -6814,8 +6821,11 @@ ULONG SetDeldir(int nbr, globaldata *g)
 	else
 		rext->blk.deldirroving = 0;
 
-	/* enable/disable */
+	/* enable/disable. A volume that had no deldir lacks the options, and so
+	 * does one whose rootblock pfsdoctor made: the next mount looks at them
+	 */
 	rext->blk.deldirsize = nbr;
+	g->rootblock->options |= MODE_DELDIR | MODE_SUPERDELDIR;
 	g->deldirenabled = (nbr > 0);
 
 	MakeBlockDirty((struct cachedblock *)rext, g);
