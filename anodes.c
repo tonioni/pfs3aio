@@ -573,7 +573,8 @@ ULONG AllocAnode (ULONG connect, globaldata *g)
 	}
 	else
 	{
-		if (connect)
+		/* the loop went one past it: downwards in the block of connect */
+		if (connect && g->anodesplitmode)
 			k++;
 		else
 			k--;
