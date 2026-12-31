@@ -3540,7 +3540,7 @@ static error_t RepairMainBitmap(void)
 	bmb.data = pfscalloc(1, SIZEOF_RESBLOCK);
 	volume.status(0, "Validating main", gbm->lwsize/INDEX_PER_BLOCK);
 
-	for (bmseqnr = 0; bmseqnr <= gbm->lwsize/INDEX_PER_BLOCK; bmseqnr++)
+	for (bmseqnr = 0; bmseqnr*INDEX_PER_BLOCK < gbm->lwsize; bmseqnr++)
 	{
 		volume.progress(0, 1);
 
@@ -3586,7 +3586,8 @@ static error_t RepairMainBitmap(void)
 						dirty = true;
 						if ((error = volume.writeblock ((cachedblock_t *)&bmb)))
 						{
-							pfsfree (bmb.data);
+							if (!build)
+								pfsfree (bmb.data);
 							return error;
 						}						
 					}
@@ -3595,6 +3596,14 @@ static error_t RepairMainBitmap(void)
 						blocksfree++;
 				}
 			}
+		}
+
+		/* a built block keeps its buffer, the next one needs another */
+		if (build)
+		{
+			if (!(bmb.data = pfscalloc(1, SIZEOF_RESBLOCK)))
+				return e_out_of_memory;
+			build = 0;
 		}
 	}
 

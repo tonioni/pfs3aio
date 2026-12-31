@@ -753,8 +753,6 @@ error_t BuildBitmapBlock(c_bitmapblock_t *blk, uint32 seqnr)
 {
 	struct buildblock *bbl;
 	bitmapblock_t *bmb;
-	uint32 *bitmap;
-	int i;
 	
 	volume.status(1, "Building bitmapblock", 100);
 	if (!(bmb = blk->data = AllocBufMem(SIZEOF_RESBLOCK)))
@@ -774,10 +772,7 @@ error_t BuildBitmapBlock(c_bitmapblock_t *blk, uint32 seqnr)
 	bmb->datestamp = rbl->datestamp;
 	bmb->seqnr = seqnr;
 	
-	/* fill bitmap */
-	bitmap = bmb->bitmap;
-	for (i = 0; i<LONGS_PER_BMB; i++)
-		*bitmap++ = ~0;
+	/* no block is free until the bitmap was compared: a REPAIR can stop before */
 
 	/* add to list */
 	bbl->b.blocknr = blk->blocknr = ~0;
