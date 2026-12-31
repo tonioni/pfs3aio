@@ -1615,7 +1615,7 @@ static SIPTR dd_ExamineAllEnd(struct DosPacket *pkt, globaldata * g)
 	}
 
 	// no need to free anything
-	return TRUE;
+	return DOSTRUE;
 }
 
 static SIPTR dd_ExamineAll(struct DosPacket *pkt, globaldata * g)
@@ -1949,8 +1949,11 @@ static SIPTR dd_PFSFormat(struct DosPacket *pkt, ULONG reservedkib, BOOL request
 	/* if not inhibited then 'remove disk' */
 	if (g->inhibitcount == 0)
 	{
+		BOOL dirty = g->dirty;
+
 		g->dirty = FALSE;
 		if (!SafeDiskRemoveSequence(g)) {
+			g->dirty = dirty;	/* the volume stays mounted, its changes still have to be written */
 			pkt->dp_Res2 = ERROR_OBJECT_IN_USE;
 			return DOSFALSE;
 		}
