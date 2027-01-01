@@ -57,6 +57,10 @@ typedef struct globaldata { UWORD locknr; struct rootblock *rootblock; UBYTE ind
 #define FIRSTENTRY(blok) ((struct direntry *)((blok)->blk.entries))
 
 /* ---- mocks, every call logged in order ---- */
+#define ANODE_ROOTDIR 5
+#define IsRoot(oi) TRUE
+#define FIANODENR(fi) 0
+static BOOL NoteMoved(struct fileinfo *from, BOOL note, globaldata *g) { (void)from; (void)note; (void)g; return FALSE; }
 static char trace[256];
 static void log1(char c) { size_t n = strlen(trace); if (n < sizeof trace - 1) { trace[n] = c; trace[n + 1] = 0; } }
 

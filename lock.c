@@ -399,6 +399,8 @@ void FreeListEntry(listentry_t *entry, globaldata *g)
 #define fe ((fileentry_t *)entry)
 	if (IsFileEntry(entry) && fe->anodechain)
 		DetachAnodeChain(fe->anodechain, g);
+	if (!IsFileEntry(entry) && entry->type.flags.dir)
+		FreeMoved((lockentry_t *)entry, g);
 	FreeMemP(entry, g);
 #undef fe
 }

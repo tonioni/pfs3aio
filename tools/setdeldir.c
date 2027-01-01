@@ -21,13 +21,7 @@
 #include "versions.h"
 
 #define TEMPLATE "DEVICE/A,DELDIRSIZE/N"
-#define ACTION_SLEEP 2200
-#define ACTION_UPDATE_ANODE 2201
-#define ACTION_AFS_INFO 2202
-#define ACTION_AFS_CONFIG 2203
-#define ACTION_CREATE_ROLLOVER 2205
-#define ACTION_SET_ROLLOVER 2206
-#define ACTION_SET_DELDIR 2221
+#include "../pfs3packets.h"
 #define ID_PFS2_DISK (0x50465302L)	/*	'PFS\2'	*/
 
 UBYTE *version = "$VER: SetDeldir " SETDELDIR_REVISION " (" SETDELDIR_DATE ") by Michiel Pelt";

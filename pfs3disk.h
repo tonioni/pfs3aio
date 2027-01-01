@@ -317,6 +317,11 @@ typedef struct rootblockextension
  * written any tag) */
 #define IX_ISMETA(b) (IXT_META((b)->not_used) && !*(UWORD *)(b)->entries)
 
+/* the most blocks behind the first that a reindex takes on, with max items in
+ * an index block: they are split half full, and the leaves take about a third
+ * more blocks than the chain */
+#define IX_MAXCHAIN(max) ((ULONG)(max) * (max) * 3 / 8)
+
 #define DELENTRY_SEP '@'
 #define ST_ROLLOVERFILE -16
 

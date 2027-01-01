@@ -34,7 +34,7 @@
  * volumedata->rblkextension added
  *
  * Revision 2.6  1995/11/07  17:28:46  Michiel
- * struct allocation_data: reservedtobefreed cache, rtbf_index, res_alert, tbf_resneed
+ * struct allocation_data: reservedtobefreed cache, rtbf_index, tbf_resneed
  * macros (IsUpdateNeeded, ReservedAreaIsLocked and limits)
  *
  * Revision 2.5  1995/10/20  10:12:38  Michiel
@@ -251,23 +251,7 @@ int stcu_d(char *out, unsigned int val);
 /* New actions (packets)                                                    */
 /****************************************************************************/
 
-#define ACTION_KILL_EMPTY 3000
-#define ACTION_SLEEP 2200
-#define ACTION_UPDATE_ANODE 2201
-#define ACTION_PFS2_INFO 2202
-#define ACTION_PFS2_CONFIG 2203
-#define ACTION_REMOVE_DIRENTRY 2204
-//#if ROLLOVER
-#define ACTION_CREATE_ROLLOVER 2205
-#define ACTION_SET_ROLLOVER 2206
-#define ACTION_IS_PFS2 2211
-#define ACTION_ADD_IDLE_SIGNAL 2220
-#define ACTION_SET_DELDIR 2221
-#define ACTION_SET_FNSIZE 2222
-#define ACTION_SET_LARGEFILE 2223
-#define ACTION_SET_INDEXING 2224
-#define ACTION_PFS_FORMAT 2225
-//#endif
+#include "pfs3packets.h"
 
 /****************************************************************************/
 /* muFS related defines                                                     */
@@ -375,27 +359,37 @@ struct rolloverinfo
 #define TBF_THRESHOLD 252
 #define RESFREE_THRESHOLD 10
 
+/* more for a packet that changes the index of two directories, as a rename
+ * from one to the other; fewer in a small reserved area
+ */
+#define ResIndexing (alloc_data.numreserved < 160 ? alloc_data.numreserved / 8 : 20)
+
 /* indices in tobefreed array */
 #define TBF_BLOCKNR 0
 #define TBF_SIZE 1
 
-/* buffer for AllocReservedBlockSave */
+/* reserved blocks a check for enough of them leaves over */
 #define RESERVED_BUFFER 10
 
+/* free reserved blocks at which nothing new is taken: a packet and its
+ * update need them for the copies of the blocks they change
+ */
+#define ResFreeLimit (RESFREE_THRESHOLD + (g->indexing ? ResIndexing : 0))
+
 /* check for reserved block allocation lock */
-#define ReservedAreaIsLocked (alloc_data.res_alert)
+#define ReservedAreaIsLocked (g->rootblock->reserved_free <= ResFreeLimit)
 
 /* checks if update is needed now */
 #define IsUpdateNeeded(rtbf_threshold)                              \
 	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
-	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed))         \
+	(g->rootblock->reserved_free < ResFreeLimit + 5 + alloc_data.tbf_resneed))              \
 
 /* checks if CheckUpdate has to update the disk */
 #define IsCheckUpdateNeeded(rtbf_threshold)                         \
 	(g->currentvolume &&                                            \
 	((alloc_data.rtbf_index > rtbf_threshold) ||                    \
 	(alloc_data.tobefreed_index > TBF_THRESHOLD) ||                 \
-	(g->rootblock->reserved_free < RESFREE_THRESHOLD + 5 + alloc_data.tbf_resneed)))
+	(g->rootblock->reserved_free < ResFreeLimit + 5 + alloc_data.tbf_resneed)))
 
 /* keep or free anodes when freeing blocks */
 enum freeblocktype {keepanodes, freeanodes};
@@ -417,7 +411,6 @@ struct allocation_data_s
 	ULONG *reservedtobefreed;           /* tbf cache for flush reserved blocks  */
 	ULONG rtbf_size;                    /* size of the allocated cache */
 	ULONG rtbf_index;                   /* current index in reserved tobefreed cache        */
-	BOOL res_alert;                     /* TRUE if low on available reserved blocks         */
 };
 
 /*****************************************************************************/
@@ -1049,7 +1042,6 @@ typedef struct
 	ULONG   anodeoffset;        // blocknr binnen currentanode
 	ULONG   blockoffset;        // byteoffset binnen huidig block
 	FSIZE   offset;             // offset tov start of file
-	BOOL    sizechanged;        // this handle changed the size, ACTION_END sets the hard links
 	BOOL    checknotify;        // set if a notify is necessary at ACTION_END time > ALSO touch flag <
 } fileentry_t;
 
@@ -1058,6 +1050,13 @@ struct anodewalk
 {
 	ULONG mark;		/* anode number to compare with, set to the first anode of the chain */
 	ULONG steps;	/* set to 0 */
+};
+
+/* an entry a listing has shown that moved in front of its position */
+struct movedentry
+{
+	struct movedentry *next;
+	ULONG anode;	/* of the entry */
 };
 
 typedef struct lockentry
@@ -1070,6 +1069,7 @@ typedef struct lockentry
 	ULONG               nextdirblocknr;     // for flushed block only.. (dir/vollock only)
 	ULONG               nextdirblockoffset;
 	SIPTR               nexterror;          // deferred enumeration I/O failure
+	struct movedentry  *moved;              // entries not to be listed again
 } lockentry_t;
 
 // *lock -> *fileentry

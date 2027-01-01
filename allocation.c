@@ -239,7 +239,6 @@ VOID InitAllocation (struct volumedata *volume, globaldata *g)
 		alloc_data.reservedtobefreed = NULL;
 		alloc_data.rtbf_size = 0;
 		alloc_data.rtbf_index = 0;
-		alloc_data.res_alert = 0;
 	}
 	else
 	{
@@ -529,7 +528,7 @@ BOOL AllocateBlocksAC (struct anodechain *achain, ULONG size, struct fileinfo *r
 									MakeBlockDirty ((struct cachedblock *)ref->dirblock, g);
 									if (!SaveAnode (&chnode->an, chnode->an.nr, g) ||
 										!UpdateDisk (g) ||
-										g->rootblock->reserved_free <= RESFREE_THRESHOLD)
+										g->rootblock->reserved_free <= ResFreeLimit)
 									{
 #if VERSION23
 										SetDEFileSize(ref->direntry, oldfilesize, g);
@@ -910,11 +909,81 @@ BOOL ValidateFreeList (globaldata *g)
 	return TRUE;
 }
 
+/* The bitmap block of the last run and its first longword, so runs in the
+ * same block neither divide nor look it up again
+ */
+struct bmcursor
+{
+	cbitmapblock_t *bitmap;
+	ULONG first;
+};
+
+#define NOBITMAP 0x80000000UL		/* first: above every longword */
+
+/* Marks size blocks from blocknr free, or with undo taken again, a longword
+ * of the bitmap at a time. An unreadable bitmap block ends a free and is
+ * skipped by an undo. Returns the number of blocks done.
+ */
+static ULONG MarkBlocks (ULONG blocknr, ULONG size, BOOL undo, struct bmcursor *cur, globaldata *g)
+{
+  ULONG longnr, seqnr, mask, left = size, *field;
+  UWORD bit, count;
+
+	blocknr -= alloc_data.bitmapstart;
+	longnr = blocknr / 32;
+	bit = (UWORD)blocknr % 32;
+	while (left)
+	{
+		if (longnr - cur->first >= alloc_data.longsperbmb)
+		{
+			seqnr = longnr / alloc_data.longsperbmb;
+			cur->first = seqnr * alloc_data.longsperbmb;
+			cur->bitmap = GetBitmapBlock (seqnr, g);
+		}
+		if (!cur->bitmap && !undo)
+			break;
+		/* Keep every modified bitmap resident until commit or undo.
+		 * Undo must not depend on re-reading a failed device.
+		 */
+		if (!undo)
+			LOCK(cur->bitmap);
+		field = cur->bitmap ? &cur->bitmap->blk.bitmap[longnr - cur->first] : NULL;
+		do
+		{
+			mask = (ULONG)~0UL;
+			count = 32 - bit;
+			if (left < count)
+			{
+				count = left;
+				mask <<= 32 - count;
+			}
+			mask >>= bit;
+			bit = 0;
+			if (field)
+			{
+				if (undo)
+					*field++ &= ~mask;
+				else
+					*field++ |= mask;
+			}
+			left -= count;
+			longnr++;
+		} while (left && longnr - cur->first < alloc_data.longsperbmb);
+		if (cur->bitmap)
+		{
+			MakeBlockDirty ((struct cachedblock *)cur->bitmap, g);
+			if (undo)
+				cur->bitmap->used = 0;
+		}
+	}
+	return size - left;
+}
+
 BOOL UpdateFreeList (globaldata *g)
 {
-  cbitmapblock_t *bitmap = 0;
+  struct bmcursor cur = { NULL, NOBITMAP };
   UWORD i, j;
-  ULONG longnr, blocknr, bmseqnr, newbmseqnr, bmoffset, bitnr;
+  ULONG size, done;
 
 	if (!alloc_data.longsperbmb && alloc_data.tobefreed_index)
 		return FALSE;
@@ -922,63 +991,27 @@ BOOL UpdateFreeList (globaldata *g)
 	// not done right now
 
 	/* free all blocks in list */
-	bmseqnr = ~0;
 	for (i=0; i<alloc_data.tobefreed_index; i++)
 	{
-		for ( blocknr = alloc_data.tobefreed[i][TBF_BLOCKNR];
-			  blocknr < alloc_data.tobefreed[i][TBF_SIZE] + alloc_data.tobefreed[i][TBF_BLOCKNR];
-			  blocknr++ )
+		size = alloc_data.tobefreed[i][TBF_SIZE];
+		done = MarkBlocks (alloc_data.tobefreed[i][TBF_BLOCKNR], size, FALSE, &cur, g);
+		alloc_data.clean_blocksfree += done;
+		/* an unreadable bitmap block aborts and reverts only the frees
+		 * already applied so far */
+		if (done < size)
 		{
-			/* now free block blocknr */
-			bitnr = blocknr - alloc_data.bitmapstart;
-			longnr = bitnr/32;
-			newbmseqnr = longnr/alloc_data.longsperbmb;
-			bmoffset = longnr%alloc_data.longsperbmb;
-			if(newbmseqnr != bmseqnr)
+			cur.first = NOBITMAP;
+			for (j=0; j<=i; j++)
 			{
-				bmseqnr = newbmseqnr;
-				bitmap = GetBitmapBlock (bmseqnr, g);
+				if (j < i)
+					size = alloc_data.tobefreed[j][TBF_SIZE];
+				else
+					size = done;
+				MarkBlocks (alloc_data.tobefreed[j][TBF_BLOCKNR], size, TRUE, &cur, g);
+				alloc_data.clean_blocksfree -= size;
 			}
-			/* an unreadable bitmap block aborts and reverts only the frees
-			 * already applied so far */
-			if (!bitmap)
-			{
-				bmseqnr = ~0;
-				for (j=0; j<=i; j++)
-				{
-					ULONG start = alloc_data.tobefreed[j][TBF_BLOCKNR];
-					ULONG end = (j < i) ? (start + alloc_data.tobefreed[j][TBF_SIZE]) : blocknr;
-					ULONG b;
-					for (b = start; b < end; b++)
-					{
-						bitnr = b - alloc_data.bitmapstart;
-						longnr = bitnr/32;
-						newbmseqnr = longnr/alloc_data.longsperbmb;
-						bmoffset = longnr%alloc_data.longsperbmb;
-						if (newbmseqnr != bmseqnr)
-						{
-							bmseqnr = newbmseqnr;
-							bitmap = GetBitmapBlock (bmseqnr, g);
-						}
-						if (bitmap)
-						{
-							bitmap->blk.bitmap[bmoffset] &= ~(1UL<<(31-(bitnr%32)));
-							MakeBlockDirty ((struct cachedblock *)bitmap, g);
-							bitmap->used = 0;
-						}
-						alloc_data.clean_blocksfree--;
-					}
-				}
-				g->rootblock->blocksfree = alloc_data.clean_blocksfree;
-				return FALSE;
-			}
-			/* Keep every modified bitmap resident until commit or undo.
-			 * Undo must not depend on re-reading a failed device.
-			 */
-			LOCK(bitmap);
-			bitmap->blk.bitmap[bmoffset] |= (1UL<<(31-(bitnr%32)));
-			MakeBlockDirty ((struct cachedblock *)bitmap, g);
-			alloc_data.clean_blocksfree++;
+			g->rootblock->blocksfree = alloc_data.clean_blocksfree;
+			return FALSE;
 		}
 	}
 
@@ -1012,36 +1045,14 @@ void CommitFreeList (globaldata *g)
  */
 void UndoFreeList (globaldata *g)
 {
-  cbitmapblock_t *bitmap = 0;
+  struct bmcursor cur = { NULL, NOBITMAP };
   UWORD i;
-  ULONG longnr, blocknr, bmseqnr, newbmseqnr, bmoffset, bitnr;
 
 	if (!alloc_data.longsperbmb)
 		return;
-	bmseqnr = ~0;
 	for (i=0; i<alloc_data.tobefreed_index; i++)
 	{
-		for ( blocknr = alloc_data.tobefreed[i][TBF_BLOCKNR];
-			  blocknr < alloc_data.tobefreed[i][TBF_SIZE] + alloc_data.tobefreed[i][TBF_BLOCKNR];
-			  blocknr++ )
-		{
-			bitnr = blocknr - alloc_data.bitmapstart;
-			longnr = bitnr/32;
-			newbmseqnr = longnr/alloc_data.longsperbmb;
-			bmoffset = longnr%alloc_data.longsperbmb;
-			if(newbmseqnr != bmseqnr)
-			{
-				bmseqnr = newbmseqnr;
-				bitmap = GetBitmapBlock (bmseqnr, g);
-			}
-			if (bitmap)
-			{
-				bitmap->blk.bitmap[bmoffset] &= ~(1UL<<(31-(bitnr%32)));
-				MakeBlockDirty ((struct cachedblock *)bitmap, g);
-				bitmap->used = 0;
-			}
-		}
-
+		MarkBlocks (alloc_data.tobefreed[i][TBF_BLOCKNR], alloc_data.tobefreed[i][TBF_SIZE], TRUE, &cur, g);
 		alloc_data.clean_blocksfree -= alloc_data.tobefreed[i][TBF_SIZE];
 	}
 
@@ -1110,31 +1121,6 @@ ULONG AllocReservedBlock (globaldata *g)
 
   EXIT("AllocReservedBlock");
 }
-
-
-#if 0
-/*
- * Allocates a reserved block while keeping at least 
- * RESERVED_BUFFER reserved blocks free
- */
-ULONG AllocReservedBlockSave (globaldata *g)
-{
-  ULONG free = g->rootblock->reserved_free;
-  ULONG blocknr;
-
-	/* dirty blocks claim two blocks, so */
-	if (free + g->blocks_dirty < RESERVED_BUFFER)
-		return NULL;
-
-	if (!(blocknr = AllocReservedBlock(g)))
-	{
-		UpdateDisk(g);
-		blocknr = AllocReservedBlock(g);
-	}
-
-	return blocknr;
-}
-#endif
 
 /* Bitmap word and bit (*mask) of reserved block blocknr, NULL if none
  */

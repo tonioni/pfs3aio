@@ -40,6 +40,7 @@ typedef struct lockentry {
 	SIPTR nexterror;
 } lockentry_t;
 typedef struct globaldata { ULONG locknr; } globaldata;
+#define FreeMoved(le, g) ((void)0)
 
 #define FIRSTENTRY(blok) ((struct direntry*)((blok)->blk.entries))
 #define LOCK(blk) ((blk)->used = g->locknr)

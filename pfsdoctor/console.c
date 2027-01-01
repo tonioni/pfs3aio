@@ -76,6 +76,75 @@ void guiProgress(int level, long progress)
 	progressmark = 1;
 }
 
+/* The first key of a line typed in a console, 0 at the end of the input or
+ * after Ctrl-C. Ctrl-C does not end a read there, so the console is raw and
+ * read only when there is a key. */
+static int ReadConsoleKey(BPTR in)
+{
+	int len = 0;
+	UBYTE c, key = 0;
+
+	SetMode(in, 1);
+	for (;;)
+	{
+		if (WaitForChar(in, 200000))
+		{
+			if (Read(in, &c, 1) != 1 || c == 0x1c)
+			{
+				key = 0;
+				break;
+			}
+			if (c == 3)
+				aborting = 1;
+			else if (c == '\r' || c == '\n')
+			{
+				if (!len)
+					key = '\n';
+				break;
+			}
+			else if (c == 8)
+			{
+				if (len)
+				{
+					len--;
+					printf("\b \b");
+				}
+			}
+			else if (c >= ' ' && c < 0x7f)
+			{
+				if (!len++)
+					key = c;
+				putchar(c);
+			}
+			fflush(stdout);
+		}
+		__chkabort();
+		if (aborting)
+		{
+			key = 0;
+			break;
+		}
+	}
+	SetMode(in, 0);
+	printf("\n");
+	return key;
+}
+
+/* The first key of a line of the input, 0 at its end or after Ctrl-C */
+static int ReadKey(void)
+{
+	BPTR in = Input();
+	int key, c;
+
+	fflush(stdout);
+	if (IsInteractive(in))
+		return ReadConsoleKey(in);
+	key = c = getchar();
+	while (c != '\n' && c != EOF)
+		c = getchar();
+	return key == EOF || aborting ? 0 : key;
+}
+
 int guiAskUser(char *message, char *okstr, char *cancelstr)
 {
 	clearProgress();
@@ -86,7 +155,9 @@ int guiAskUser(char *message, char *okstr, char *cancelstr)
 			printf("1=<%s> 0=<%s>\n", okstr, cancelstr);
 			if (noninteractive)
 				return 1;
-			scanf("%c", &ch);
+			/* the end of the input or Ctrl-C cancels */
+			if (!(ch = ReadKey()))
+				return 0;
 			if (ch == '1')
 				return 1;
 			if (ch == '0')
@@ -95,7 +166,7 @@ int guiAskUser(char *message, char *okstr, char *cancelstr)
 			printf("Press RETURN to continue\n");
 			if (noninteractive)
 				return 1;
-			scanf("%c", &ch);
+			ReadKey();
 			return 1;
 		}
 	}
@@ -370,7 +441,7 @@ int main(int argc, char *argv[])
 {
 	struct RDArgs *rdarg;
 	LONG args[ARGS_SIZE] =  { 0 };
-	int cnt = 0;
+	int cnt = 0, rc = RETURN_FAIL;
 	uint32 opties;
 
 #if 0
@@ -467,7 +538,8 @@ int main(int argc, char *argv[])
 		opties |= SSF_VERBOSE;
 
 	if (OpenVolume()) {
-		StandardScan(opties);
+		/* a scan that stopped early says nothing about the volume */
+		rc = StandardScan(opties) || aborting ? RETURN_ERROR : RETURN_OK;
 		CloseVolume();
 	}
 
@@ -475,7 +547,7 @@ int main(int argc, char *argv[])
 		fclose(logfh);
 
 	FreeArgs(rdarg);
-	return 0;
+	return rc;
 }
 
 void pfsfree(void *p)

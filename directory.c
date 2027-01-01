@@ -299,6 +299,9 @@ static ULONG FillInDDEData(struct ExAllData *buffer, LONG type, UWORD nameoffset
 static struct cdeldirblock *GetDeldirBlock(ULONG seqnr, globaldata *g);
 #endif
 static BOOL GetFirstEntry(lockentry_t *, globaldata *);
+static void SkipMoved(lockentry_t *file, globaldata *g);
+static BOOL NoteMoved(struct fileinfo *from, BOOL note, globaldata *g);
+static BOOL AddBehind(struct fileinfo *from, struct direntry *newentry, struct fileinfo *newinfo, globaldata *g);
 static BOOL GetFirstNonEmptyDE(struct canode *, BOOL, lockentry_t *, globaldata *);
 static void RemakeNextEntry(lockentry_t *, struct FileInfoBlock *, globaldata *);
 static UWORD ExAllNameOffset(LONG type);
@@ -308,6 +311,7 @@ static BOOL DirIsEmpty(ULONG, SIPTR *, globaldata *);
 static BOOL MakeDirEntry(BYTE type, UBYTE *name, UBYTE *entrybuffer, globaldata * g);
 static BOOL IsChildOf(union objectinfo child, union objectinfo parent, SIPTR *error, globaldata * g);
 static BOOL SetDirParent(ULONG dirnodenr, ULONG parentnr, globaldata * g);
+static LONG RoomToMove(struct direntry *object, globaldata * g);
 static BOOL DeleteLink(struct fileinfo *link, SIPTR *, globaldata * g);
 static LONG RemapLinks(struct fileinfo *object, globaldata * g);
 static BOOL UpdateLinkDir(struct direntry *object, ULONG newdiran, globaldata * g);
@@ -332,9 +336,12 @@ static BOOL IxKeepsBlock(struct fileinfo from, struct direntry *to, globaldata *
 static BOOL IxFreeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globaldata *g);
 static BOOL IxIsDir(ULONG nr, ULONG diranodenr, globaldata *g);
 static BOOL IxMergeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globaldata *g);
-static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g);
+static LONG IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g);
+static LONG IxDropAll(ULONG diranodenr, globaldata *g);
 static ULONG IxChainBlocks(ULONG diranodenr, ULONG limit, globaldata *g);
 static ULONG IxSpare(globaldata *g);
+static BOOL IxLow(globaldata *g);
+static BOOL IxShort(globaldata *g);
 static BOOL UpdateChangedRef(struct fileinfo from, struct fileinfo *to, int diff, globaldata * g);
 
 #if VERSION23
@@ -890,6 +897,24 @@ read_error:
 	return FALSE;
 }
 
+/* Replaces a hard link in info by the object it names; FALSE on an error */
+BOOL GetLinkObject(union objectinfo *info, SIPTR *error, globaldata *g)
+{
+	struct extrafields extrafields;
+	struct canode linknode;
+
+	if ((IPTR)info->file.direntry <= SPECIAL_FLUSHED ||
+		(info->file.direntry->type != ST_LINKFILE && info->file.direntry->type != ST_LINKDIR))
+		return TRUE;
+	GetExtraFields(info->file.direntry, &extrafields);
+	if (!GetAnode(&linknode, info->file.direntry->anode, g))
+	{
+		*error = PFS_ERROR_INCONSISTENT;
+		return FALSE;
+	}
+	return FetchObject(linknode.clustersize, extrafields.link, info, error, g);
+}
+
 /**********************************************************************/
 /*                       GET DIRECTORY CONTENTS                       */
 /*                       GET DIRECTORY CONTENTS                       */
@@ -1083,6 +1108,8 @@ BOOL ExamineNextFile(lockentry_t *file, struct FileInfoBlock * fib, FSIZE *size6
 		RemakeNextEntry(file, fib, g);
 	}
 
+	if (file->moved)
+		SkipMoved(file, g);
 	if (file->nexterror || file->nextdirblocknr)
 	{
 		*error = PFS_ERROR_INCONSISTENT;
@@ -1217,6 +1244,7 @@ static BOOL GetFirstEntry(lockentry_t *le, globaldata * g)
 {
 	struct canode anode;
 
+	FreeMoved(le, g);
 	le->nexterror = 0;
 	le->nextdirblocknr = le->nextdirblockoffset = 0;
 	le->nextwalk.mark = le->le.anodenr;
@@ -1377,6 +1405,85 @@ void GetNextEntry(lockentry_t *file, globaldata * g)
 	/* no next entry? -> next block */
 	if (!file->nextentry.direntry->next)
 		GetNextEntryBlock(file, g);
+}
+
+void FreeMoved(lockentry_t *le, globaldata *g)
+{
+	struct movedentry *moved;
+
+	while ((moved = le->moved))
+	{
+		le->moved = moved->next;
+		FreeMemP(moved, g);
+	}
+}
+
+/* Moves the position of a listing past entries it has shown before */
+static void SkipMoved(lockentry_t *file, globaldata *g)
+{
+	struct movedentry **link, *moved;
+
+	while (file->moved && !file->nexterror && file->nextentry.dirblock)
+	{
+		for (link = &file->moved; (moved = *link); link = &moved->next)
+			if (moved->anode == file->nextentry.direntry->anode)
+				break;
+		if (!moved)
+			break;
+		*link = moved->next;
+		FreeMemP(moved, g);
+		GetNextEntry(file, g);
+	}
+}
+
+/* TRUE if the block of anode nr is behind blk in the chain of its directory */
+static BOOL IsBehind(ULONG nr, struct cdirblock *blk, globaldata *g)
+{
+	struct canode anode;
+	struct anodewalk walk;
+
+	if (!GetAnode(&anode, blk->blk.anodenr, g))
+		return FALSE;
+	walk.mark = anode.nr;
+	walk.steps = 0;
+	while (anode.nr != nr)
+	{
+		if (anode.blocknr == blk->blocknr)
+			return TRUE;
+		if (!anode.next || !GetNextAnode(&anode, anode.next, &walk, g))
+			break;
+	}
+	return FALSE;
+}
+
+/* Entry from is about to move to another place in its directory: the listings
+ * that have shown it leave it out there. Without memory it is shown again.
+ * TRUE if the directory is being listed; only that is told without note.
+ */
+static BOOL NoteMoved(struct fileinfo *from, BOOL note, globaldata *g)
+{
+	BOOL listed = FALSE;
+	listentry_t *fe;
+	lockentry_t *le;
+	struct movedentry *moved;
+
+	for (fe = HeadOf(&from->dirblock->volume->fileentries); fe->next; fe = fe->next)
+	{
+		le = (lockentry_t *)fe;
+		if (!fe->type.flags.dir || fe->anodenr != from->dirblock->blk.anodenr ||
+			(!le->nextentry.dirblock && !le->nextdirblocknr))
+			continue;
+		listed = TRUE;
+		if (!note || (le->nextentry.dirblock == from->dirblock ? le->nextentry.direntry <= from->direntry :
+			!IsBehind(le->nextanode, from->dirblock, g)))
+			continue;
+		if (!(moved = AllocMemP(sizeof(struct movedentry), g)))
+			continue;
+		moved->anode = from->direntry->anode;
+		moved->next = le->moved;
+		le->moved = moved;
+	}
+	return listed;
 }
 
 /* offset of the name in an ExAllData of this type */
@@ -1641,6 +1748,8 @@ BOOL ExamineAll(lockentry_t *object, UBYTE *buffer, ULONG buflen, LONG type, str
 	{
 		BOOL wanted;
 
+		if (object->moved)
+			SkipMoved(object, g);
 		if (object->nexterror || object->nextdirblocknr)
 		{
 			eod = FALSE;
@@ -2149,7 +2258,7 @@ BOOL DeleteObject(union objectinfo * info, SIPTR *error, globaldata * g)
 	remapped = RemapLinks(&info->file, g);
 	if (remapped < 0)
 	{
-		*error = PFS_ERROR_INCONSISTENT;
+		*error = remapped == -2 ? ERROR_DISK_FULL : PFS_ERROR_INCONSISTENT;
 		return DOSFALSE;
 	}
 	if (!remapped)
@@ -2441,6 +2550,7 @@ BOOL RenameAndMove (union objectinfo *sourcedi, union objectinfo *srcinfo,
 	UBYTE entrybuffer[MAX_ENTRYSIZE];
 	ULONG srcanodenr, destanodenr;
 	WORD srcfieldoffset, destfieldoffset, fieldsize;
+	LONG room;
 	union objectinfo destinfo, destdi;
 	UBYTE *srccomment, *destcomment;
 	STRPTR destname;
@@ -2529,6 +2639,13 @@ BOOL RenameAndMove (union objectinfo *sourcedi, union objectinfo *srcinfo,
 	if (IsRealDir(*srcinfo) && (srcanodenr != destanodenr) &&
 		IsChildOf(destdi, *srcinfo, error, g))
 		return DOSFALSE;
+	if (srcanodenr != destanodenr &&
+		srcdirentry->type != ST_LINKDIR && srcdirentry->type != ST_LINKFILE &&
+		(room = RoomToMove(srcdirentry, g)))
+	{
+		*error = room == -2 ? ERROR_DISK_FULL : PFS_ERROR_INCONSISTENT;
+		return DOSFALSE;
+	}
 
 	/* Make destination  */
 	destentry = (struct direntry *)&entrybuffer;
@@ -3114,7 +3231,7 @@ BOOL CreateLink(union objectinfo * linkdir, STRPTR linkname, union objectinfo * 
 	ULONG linklist, linkdirnr;
 	struct direntry *objectentry, *destentry;
 	UBYTE entrybuffer[MAX_ENTRYSIZE];
-	struct extrafields extrafields;
+	struct extrafields extrafields, linkfields;
 	struct canode linknode, head;
 
 	ENTER("CreateLink");
@@ -3157,19 +3274,23 @@ BOOL CreateLink(union objectinfo * linkdir, STRPTR linkname, union objectinfo * 
 		return DOSFALSE;
 	}
 
-	/* add link info */
+	/* add link info; date, protection and owner are those of the object */
 	destentry = (struct direntry *)entrybuffer;
 	objectentry = object->file.direntry;
-#if MULTIUSER
-	GetExtraFields(destentry, &extrafields);
-#else
+	GetExtraFields(objectentry, &linkfields);
 	memset(&extrafields, 0, sizeof(struct extrafields));
-#endif
+	extrafields.uid = linkfields.uid;
+	extrafields.gid = linkfields.gid;
+	extrafields.prot = linkfields.prot;
 	extrafields.link = objectentry->anode;
 	AddExtraFields(destentry, &extrafields);
 
 	/* copy object info */
 	destentry->fsize = GetDEFileSize32(objectentry, g);
+	destentry->creationday = objectentry->creationday;
+	destentry->creationminute = objectentry->creationminute;
+	destentry->creationtick = objectentry->creationtick;
+	destentry->protection = objectentry->protection;
 	switch (objectentry->type)
 	{
 		case ST_FILE:
@@ -3519,8 +3640,9 @@ BOOL ChangeDirEntry(struct fileinfo from, struct direntry *to,
 	/* check whether a 'within dir' rename */
 	if (to && destanodenr == from.dirblock->blk.anodenr)
 	{
-		/* a renamed entry that leaves its block is added anew */
-		if (g->indexing && !IxKeepsBlock(from, to, g))
+		/* a renamed entry that leaves its block is added anew, in a
+		 * directory that is being listed always behind its old place */
+		if ((g->indexing || NoteMoved(&from, FALSE, g)) && !IxKeepsBlock(from, to, g))
 			return RenameAcrossDirs(from, to, destdir, result, g);
 		return RenameWithinDir(from, to, result, g);
 	}
@@ -3554,6 +3676,8 @@ static BOOL RenameAcrossDirs(struct fileinfo from, struct direntry *to,
 		 * 'result' uninitialized. 'destdir' is not used after the
 		 * removal below.
 		 */
+		if (from.dirblock->blk.anodenr == (IsRoot(destdir) ? ANODE_ROOTDIR : FIANODENR(&destdir->file)))
+			NoteMoved(&from, TRUE, g);
 		/* an add into a leaf can move the old entry */
 		g->ixtrack = &from;
 		if (!AddDirectoryEntry(destdir, to, result, g))
@@ -3981,6 +4105,15 @@ static BOOL AddDirectoryEntry(union objectinfo *dir, struct direntry *newentry,
 		goto added;
 	}
 
+	if (g->ixtrack && g->ixtrack->dirblock->blk.anodenr == diranodenr)
+	{
+		if (!AddBehind(g->ixtrack, newentry, newinfo, g))
+			return FALSE;
+		blok = newinfo->dirblock;
+		entry = newinfo->direntry;
+		goto added;
+	}
+
 	/* check if space in existing dirblocks */
 	if (!GetAnode(&anode, diranodenr, g))
 		return FALSE;
@@ -4331,6 +4464,36 @@ static BOOL IxPut(struct cdirblock *blk, struct direntry *newentry, struct filei
 	return TRUE;
 }
 
+/* Puts newentry, which replaces entry from of a directory without an index
+ * or not yet reached by its reindex, into the first block behind that of from
+ * with the room; a leaf takes no entry out of order
+ */
+static BOOL AddBehind(struct fileinfo *from, struct direntry *newentry, struct fileinfo *newinfo, globaldata *g)
+{
+	struct canode anode;
+	struct anodewalk walk;
+	struct cdirblock *blk;
+	ULONG nr, dir = from->dirblock->blk.anodenr, parent = from->dirblock->blk.parent;
+
+	if (!GetAnode(&anode, dir, g))
+		return FALSE;
+	walk.mark = anode.nr;
+	walk.steps = 0;
+	while (anode.blocknr != from->dirblock->blocknr)
+		if (!anode.next || !GetNextAnode(&anode, anode.next, &walk, g))
+			return FALSE;
+	nr = anode.nr;
+	while (anode.next)
+	{
+		if (!GetNextAnode(&anode, anode.next, &walk, g) || !(blk = LoadDirBlock(anode.blocknr, g)))
+			return FALSE;
+		if (!IX_ISMETA(&blk->blk) && (blk->blk.not_used != IXT_LEAF || g->currentvolume->reindexdir != dir) &&
+			IxPut(blk, newentry, newinfo, g))
+			return TRUE;
+	}
+	return (blk = IxNewBlock(dir, nr, 0, parent, &nr, g)) && IxPut(blk, newentry, newinfo, g);
+}
+
 /* References into blk at or behind at move by diff bytes */
 static void IxShiftRefs(struct cdirblock *blk, struct direntry *at, int diff, globaldata *g)
 {
@@ -4606,6 +4769,8 @@ static BOOL IxFreeMeta(struct cdirblock *blk, struct canode *anode, ULONG previo
  */
 static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *newinfo, globaldata *g)
 {
+	/* the old place of an entry that stays in the directory */
+	struct fileinfo *from = g->ixtrack && g->ixtrack->dirblock->blk.anodenr == diranodenr ? g->ixtrack : NULL;
 	struct canode anode;
 	struct cdirblock *head, *root, *idx, *blk;
 	struct ixnode *ixi;
@@ -4617,8 +4782,13 @@ static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *
 	if (!GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
 		return FALSE;
 	LOCK(head);
-	if (IxPut(head, newentry, newinfo, g))
+	/* not in front of a listing that has yet to show the entry */
+	if ((!from || from->dirblock == head) && IxPut(head, newentry, newinfo, g))
 		return TRUE;
+	/* the leaves of a reindex are in front of the blocks it has yet to move */
+	if (from && from->dirblock != head && from->dirblock->blk.not_used != IXT_LEAF &&
+		g->currentvolume->reindexdir == diranodenr && NoteMoved(from, FALSE, g))
+		return AddBehind(from, newentry, newinfo, g);
 
 	key = IX_KEY(newentry);
 	/* each round moves or splits a block; a leaf takes the entry after a few */
@@ -4665,11 +4835,13 @@ static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *
 	/* no usable index: the chain is scanned, any block takes any name */
 	{
 		ULONG previous;
-		UWORD blocks = 0;
+		ULONG blocks = 0;
 		struct anodewalk walk;
 
 		if (IxAnchor(head, g))
 			IxDropIndex(diranodenr, head, g);
+		if (from && from->dirblock != head)
+			return AddBehind(from, newentry, newinfo, g);
 		if (!GetAnode(&anode, diranodenr, g))
 			return FALSE;
 		anodeoffset = 0;
@@ -4680,11 +4852,11 @@ static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *
 			if (!(blk = LoadDirBlock(anode.blocknr + anodeoffset, g)))
 				return FALSE;
 			/* without an index, an index or root block is left over from a
-			 * drop that stopped at a read error */
-			if (IX_ISMETA(&blk->blk) &&
+			 * drop that stopped */
+			if (IX_ISMETA(&blk->blk) && !IxLow(g) &&
 				IxFreeMeta(blk, anodeoffset ? NULL : &anode, previous, diranodenr, g))
 				continue;
-			/* one that stayed is an empty block with tag 0 now */
+			/* one that could not be freed is an empty block with tag 0 now */
 			if (!IX_ISMETA(&blk->blk) && IxPut(blk, newentry, newinfo, g))
 				return TRUE;
 			blocks++;
@@ -4716,10 +4888,11 @@ static BOOL IxAdd(ULONG diranodenr, struct direntry *newentry, struct fileinfo *
 
 /* ownanode of the first block (head) becomes 0, the index and root blocks
  * are freed and the leaves become blocks with tag 0; a meta block that
- * cannot be freed stays as an empty block with tag 0. A read error stops
- * the walk (FALSE): the next add without an index frees the rest.
+ * cannot be freed stays as an empty block with tag 0. 0 done, 1 stopped
+ * short of reserved blocks, -1 on a read error: what is left is not used
+ * without the index, and the next drop goes on.
  */
-static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
+static LONG IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 {
 	struct canode anode;
 	struct cdirblock *blk;
@@ -4734,13 +4907,15 @@ static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 		MakeBlockDirty((struct cachedblock *)head, g);
 	}
 	if (!GetAnode(&anode, diranodenr, g))
-		return FALSE;
+		return -1;
 	previous = walk.mark = anode.nr;
 	walk.steps = 0;
 	while (NextBlock(&anode, &anodeoffset, &walk, g))
 	{
 		if (!(blk = LoadDirBlock(anode.blocknr + anodeoffset, g)))
-			return FALSE;
+			return -1;
+		if ((IX_ISMETA(&blk->blk) || blk->blk.not_used == IXT_LEAF) && IxLow(g))
+			return 1;
 		if (IX_ISMETA(&blk->blk) &&
 			IxFreeMeta(blk, anodeoffset ? NULL : &anode, previous, diranodenr, g))
 			continue;
@@ -4751,11 +4926,32 @@ static BOOL IxDropIndex(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 		}
 		previous = anode.nr;
 	}
-	return anode.blocknr != (ULONG)~0UL;
+	return anode.blocknr != (ULONG)~0UL ? 0 : -1;
+}
+
+/* IxDropIndex to its end, for a caller that has changed nothing yet: an
+ * update gives back the blocks the copies of the leaves took. 1 if the
+ * volume has too few reserved blocks even so.
+ */
+static LONG IxDropAll(ULONG diranodenr, globaldata *g)
+{
+	struct canode anode;
+	struct cdirblock *head;
+	LONG r;
+
+	for (;;)
+	{
+		if (!GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
+			return -1;
+		LOCK(head);
+		r = IxDropIndex(diranodenr, head, g);
+		if (IxShort(g) || r <= 0)
+			return r;
+	}
 }
 
 /* Drops the index of directory diranodenr, for switching indexing off;
- * FALSE on a read error
+ * FALSE on an error
  */
 BOOL IxDropDir(ULONG diranodenr, globaldata *g)
 {
@@ -4764,10 +4960,7 @@ BOOL IxDropDir(ULONG diranodenr, globaldata *g)
 
 	if (!GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
 		return FALSE;
-	if (!IxAnchor(head, g))
-		return TRUE;
-	LOCK(head);
-	return IxDropIndex(diranodenr, head, g);
+	return !IxAnchor(head, g) || IxDropAll(diranodenr, g) >= 0;
 }
 
 /* Frees the leaf blk that its last delete emptied and nothing points into;
@@ -4815,7 +5008,11 @@ static BOOL IxFreeLeaf(ULONG diranodenr, struct cdirblock *blk, ULONG key, globa
 		IxFreeMeta(idx, NULL, 0, diranodenr, g);
 		return TRUE;
 	}
-	/* the last leaf went: the directory is its first block again */
+	/* the last leaf went: the directory is its first block again. The two
+	 * blocks go also when IxDropIndex would stop short of reserved blocks. */
+	IxFreeMeta(idx, NULL, 0, diranodenr, g);
+	if (root)
+		IxFreeMeta(root, NULL, 0, diranodenr, g);
 	IxDropIndex(diranodenr, head, g);
 	return TRUE;
 }
@@ -4897,7 +5094,8 @@ static BOOL IxListed(ULONG diranodenr, struct cdirblock *head, globaldata *g)
 	return FALSE;
 }
 
-/* Moves the entries of blk into the shadow index; FALSE with *error set */
+/* Moves the entries of blk into the shadow index, as many as the free
+ * reserved blocks allow; FALSE with *error set */
 static BOOL IxMoveBlock(ULONG diranodenr, struct cdirblock *head, struct cdirblock *blk,
 	SIPTR *error, globaldata *g)
 {
@@ -4954,7 +5152,7 @@ static BOOL IxMoveBlock(ULONG diranodenr, struct cdirblock *head, struct cdirblo
 			*error = ERROR_OBJECT_TOO_LARGE;
 			return FALSE;
 		}
-	} while (!empty);
+	} while (!empty && !IxLow(g));
 	return TRUE;
 }
 
@@ -4985,8 +5183,11 @@ LONG IxReindex(ULONG diranodenr, SIPTR *error, globaldata *g)
 	struct cdirblock *head, *blk, *idx;
 	struct anodewalk walk;
 	ULONG anodeoffset, nr, start, previous;
-	BOOL ioerr;
+	LONG r;
+	BOOL ioerr, low;
 
+	/* the blocks the steps before copied come back first */
+	low = IxShort(g);
 	if (!GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
 		goto seek;
 	LOCK(head);
@@ -5000,13 +5201,20 @@ LONG IxReindex(ULONG diranodenr, SIPTR *error, globaldata *g)
 		/* one directory at a time: another one stays unindexed */
 		if (volume->reindexdir && !IxDropDir(volume->reindexdir, g))
 			goto seek;
-		/* index and root blocks of an earlier run go, its leaves get tag 0 */
-		if (!IxDropIndex(diranodenr, head, g) || !GetAnode(&anode, diranodenr, g))
+		/* index and root blocks of an earlier run go, its leaves get tag 0:
+		 * one left with its tag would pass for a leaf of the new index */
+		if ((r = IxDropAll(diranodenr, g)) > 0)
+		{
+			*error = ERROR_DISK_FULL;
+			return -1;
+		}
+		if (r < 0 || !GetAnode(&anode, diranodenr, g) || !(head = LoadDirBlock(anode.blocknr, g)))
 			goto seek;
+		LOCK(head);
 		/* a directory of one block makes its index when it grows */
 		if (!anode.next && anode.clustersize == 1)
 			return 0;
-		if (!(idx = IxNewBlock(diranodenr, diranodenr, IXT_INDEX, head->blk.parent, &nr, g)))
+		if (IxLow(g) || !(idx = IxNewBlock(diranodenr, diranodenr, IXT_INDEX, head->blk.parent, &nr, g)))
 		{
 			*error = ERROR_DISK_FULL;
 			return -1;
@@ -5042,6 +5250,14 @@ LONG IxReindex(ULONG diranodenr, SIPTR *error, globaldata *g)
 			/* an empty block that a lock keeps goes with the next update */
 			if (!IX_ISMETA(&blk->blk) && blk->blk.not_used != IXT_LEAF && FIRSTENTRY(blk)->next)
 			{
+				/* the next step updates first, if that was not tried yet */
+				if (IxLow(g) && !low && g->dirty)
+					return 1;
+				if (IxLow(g))
+				{
+					*error = ERROR_DISK_FULL;
+					return -1;
+				}
 				volume->reindexnext = previous;
 				return IxMoveBlock(diranodenr, head, blk, error, g) ? 1 : -1;
 			}
@@ -5167,6 +5383,20 @@ static ULONG IxSpare(globaldata *g)
 	return free > keep ? free - keep : 0;
 }
 
+/* TRUE if the free reserved blocks are left to the packets and the update */
+static BOOL IxLow(globaldata *g)
+{
+	return g->rootblock->reserved_free <= RESFREE_THRESHOLD + 2 * ResIndexing + alloc_data.tbf_resneed;
+}
+
+/* IxLow after an update that gives back the blocks copied since the last */
+static BOOL IxShort(globaldata *g)
+{
+	if (IxLow(g) && g->dirty)
+		UpdateDisk(g);
+	return IxLow(g);
+}
+
 /* TRUE if anode nr still names a block of directory diranodenr, its first
  * block for nr diranodenr: a reserved block that is a directory block of
  * it. A freed anode has no block, a reused one can name any.
@@ -5223,9 +5453,7 @@ BOOL IxIdle(globaldata *g)
 	}
 	if (dir != volume->reindexdir)
 	{
-		/* index blocks are split half full under a full root block, and
-		 * the leaves take about a third more blocks than the chain */
-		limit = (ULONG)IxMax(g) * IxMax(g) * 3 / 8;
+		limit = IX_MAXCHAIN(IxMax(g));
 		blocks = IxChainBlocks(dir, limit, g);
 		if (blocks > limit)
 		{
@@ -5790,30 +6018,51 @@ void AddExtraFields(struct direntry *direntry, struct extrafields *extra)
 
 
 /*
- * Updates size field of links
+ * Gives the links of object its size, date, protection and owner. FALSE if
+ * one could not be read. A link without the room for the owner keeps its own.
  */
 BOOL UpdateLinks(struct direntry *object, globaldata * g)
 {
 	struct canode linklist;
 	union objectinfo loi;
-	struct extrafields extrafields;
-	ULONG linknr;
+	struct extrafields extrafields, linkfields;
+	/* a link that moves in the directory of object can move object */
+	struct direntry from = *object, *link;
+	ULONG linknr, size;
 	SIPTR error;
 	struct anodewalk walk;
 
 	ENTER("UpdateLinks");
 	GetExtraFields(object, &extrafields);
 	linknr = extrafields.link;
+	size = GetDEFileSize32(object, g);
 	walk.mark = 0;
 	walk.steps = 0;
 	while (linknr)
 	{
+		/* gives back the blocks copied for the links so far */
+		if (ReservedAreaIsLocked && g->dirty)
+			UpdateDisk(g);
 		if (!GetNextAnode(&linklist, linknr, &walk, g))
 			return FALSE;
 		if (!FetchObject(linklist.blocknr, linklist.nr, &loi, &error, g))
 			return FALSE;
-		loi.file.direntry->fsize = GetDEFileSize32(object, g);
+		link = loi.file.direntry;
+		link->fsize = size;
+		link->creationday = from.creationday;
+		link->creationminute = from.creationminute;
+		link->creationtick = from.creationtick;
+		link->protection = from.protection;
 		MakeBlockDirty((struct cachedblock *)loi.file.dirblock, g);
+		GetExtraFields(link, &linkfields);
+		if (linkfields.uid != extrafields.uid || linkfields.gid != extrafields.gid ||
+			linkfields.prot != extrafields.prot)
+		{
+			linkfields.uid = extrafields.uid;
+			linkfields.gid = extrafields.gid;
+			linkfields.prot = extrafields.prot;
+			SetExtraFields(&loi.file, &linkfields, &error, g);
+		}
 		linknr = linklist.next;
 	}
 	return TRUE;
@@ -5917,7 +6166,8 @@ link_failure:
 /*
  * Removes head of linklist and promotes first link as
  * master (NB: object is the main object, NOT a link).
- * Returns 1 if promoted, 0 if no link exists, or -1 on failure.
+ * Returns 1 if promoted, 0 if no link exists, -1 on failure or -2 if there
+ * are too few free blocks for it.
  */
 static LONG RemapLinks(struct fileinfo *object, globaldata * g)
 {
@@ -5927,6 +6177,7 @@ static LONG RemapLinks(struct fileinfo *object, globaldata * g)
 	struct direntry *destentry;
 	UBYTE entrybuffer[MAX_ENTRYSIZE];
 	SIPTR error;
+	LONG room;
 	UWORD fsizex;
 
 	ENTER("RemapLinks");
@@ -5949,6 +6200,8 @@ static LONG RemapLinks(struct fileinfo *object, globaldata * g)
 			return -1;
 		}
 	}
+	if ((room = RoomToMove(object->direntry, g)))
+		return room;
 
 	/* Promote it from link to object */
 	destentry = (struct direntry *)entrybuffer;
@@ -6071,6 +6324,76 @@ static BOOL MoveLink(struct direntry *object, ULONG newdiran, globaldata *g)
 	return TRUE;
 }
 
+/* Blocks copied for a changed anode: its block and those of the index above */
+#define ANODECOPIES (g->supermode ? 3 : 2)
+
+/*
+ * Reserved blocks that a change of every anode of a list of links can take.
+ * They are copied each time the walk enters another anode block, as they may
+ * have left the cache since.
+ */
+static ULONG LinkCopies(ULONG anodenr, globaldata * g)
+{
+	struct canode anode;
+	struct anodewalk walk;
+	ULONG copies = 0, seqnr, last = ~0UL;
+
+	walk.mark = 0;
+	walk.steps = 0;
+	while (anodenr && GetNextAnode(&anode, anodenr, &walk, g))
+	{
+		seqnr = g->anodesplitmode ? anodenr >> 16 : anodenr / andata.anodesperblock;
+		if (seqnr != last)
+			copies += ANODECOPIES;
+		last = seqnr;
+		anodenr = anode.next;
+	}
+	return copies;
+}
+
+/*
+ * Before object, not a link, gets another parent: 0 if there are free
+ * reserved blocks to change its links and, for a directory, every dirblock,
+ * -2 if not or -1 on an error. The packet may not have changed anything yet,
+ * as this can update the volume.
+ */
+static LONG RoomToMove(struct direntry *object, globaldata * g)
+{
+	struct canode anode;
+	struct extrafields extrafields;
+	struct cdirblock *blk;
+	ULONG need;
+	BOOL ioerr;
+	LONG r;
+
+	GetExtraFields(object, &extrafields);
+	need = LinkCopies(extrafields.link, g);
+	if (object->type == ST_USERDIR)
+	{
+		/* SetDirParent would drop an index that is not usable */
+		if (g->indexing)
+		{
+			if (!GetAnode(&anode, object->anode, g) || !(blk = LoadDirBlock(anode.blocknr, g)))
+				return -1;
+			LOCK(blk);
+			if (IX_INDEX(&blk->blk) && !IxUsable(blk, &ioerr, g) &&
+				(r = ioerr ? -1 : IxDropAll(object->anode, g)))
+				return r < 0 ? -1 : -2;
+		}
+		/* a changed block walks the chain to its anode, so any of the
+		 * anode blocks may have left the cache */
+		need += (1 + ANODECOPIES) * (1 + IxChainBlocks(object->anode, ~0UL, g));
+	}
+	/* a small one is within the margin of every packet, and a delete of it
+	 * has to work on a full volume */
+	if (need <= 2 * (1 + ANODECOPIES))
+		return 0;
+	need += ResFreeLimit + alloc_data.tbf_resneed;
+	if (g->rootblock->reserved_free <= need && g->dirty)
+		UpdateDisk(g);
+	return g->rootblock->reserved_free > need ? 0 : -2;
+}
+
 /*
  * Set the parent of all dirblocks of a directory.
  * Returns FALSE if a dirblock or anode could not be read.
@@ -6093,7 +6416,7 @@ static BOOL SetDirParent(ULONG dirnodenr, ULONG parentnr, globaldata * g)
 			return FALSE;
 		LOCK(blk);
 		if (IX_INDEX(&blk->blk) && !IxUsable(blk, &ioerr, g) &&
-			(ioerr || !IxDropIndex(dirnodenr, blk, g) || !GetAnode(&anode, dirnodenr, g)))
+			(ioerr || IxDropIndex(dirnodenr, blk, g) < 0 || !GetAnode(&anode, dirnodenr, g)))
 			return FALSE;
 	}
 	walk.mark = anode.nr;
@@ -6286,7 +6609,7 @@ static LONG BlockTaken(struct canode *anode, globaldata * g)
 		{
 			/* check all bits in field */
 			field = bitmap->blk.bitmap[bmoffset];
-			for (bit = 0, j = 1UL << 31; bit < 32; j >>= 1, bit++)
+			for (bit = 0, j = 1UL << 31; field != (ULONG)~0UL && bit < 32; j >>= 1, bit++)
 			{
 				if (!(field & j))
 				{

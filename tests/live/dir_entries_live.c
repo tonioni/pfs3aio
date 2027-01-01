@@ -76,6 +76,7 @@ typedef struct lockentry {
 	struct fileinfo nextentry;
 	ULONG nextdirblocknr;
 	SIPTR nexterror;
+	void *moved;
 } lockentry_t;
 struct crootblockextension { struct { UWORD deldirsize; } blk; };
 struct volumedata { struct crootblockextension *rblkextension; };
@@ -217,6 +218,7 @@ static void set_next(lockentry_t *le)
 	if (cur < nents) { le->nextentry.direntry = ents[cur]; le->nextentry.dirblock = &dummyblk; }
 	else { le->nextentry.direntry = NULL; le->nextentry.dirblock = NULL; }
 }
+static void SkipMoved(lockentry_t *le, globaldata *g) { (void)le; (void)g; }
 static BOOL GetFirstEntry(lockentry_t *le, globaldata *g)
 {
 	(void)g;

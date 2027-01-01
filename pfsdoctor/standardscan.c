@@ -121,6 +121,8 @@ static bool dd_CheckBlock(uint32 bloknr, int seqnr);
 static error_t RepairDirTree(void);
 static error_t RepairDir(struct direntry *de, c_dirblock_t *parent);
 static error_t CheckIndex(uint32 mainanodenr);
+static void RelinkIndex(uint32 mainanodenr);
+static bool DirEntryFits(struct direntry *de, c_dirblock_t *blk);
 static void CountIndex(uint32 blocks, int state);
 static void ShowDiskOptions(void);
 static void ShowVolumeInfo(void);
@@ -303,7 +305,10 @@ static error_t mainStandardScan(uint32 flags)
 	ShowIndexStats();
 
 	if (ss.stage != finished)
+	{
+		volume.showmsg("Scan not finished\n");
 		return e_max_pass_exceeded;
+	}
 
 	volume.status(0, "finishing up", 2);
 	volume.progress(0, 1);
@@ -1838,10 +1843,16 @@ static error_t RepairDir(struct direntry *de, c_dirblock_t *parent)
 			fixedfileerror("Directory anode chain loops, cut");
 			dirnode.next = 0;
 			SaveAnode(&dirnode, loopend);
+			/* the walk goes on into what RelinkIndex links behind it */
+			loopend = 0;
 		}
 		else
 			addfileerror("Directory anode chain loops");
 	}
+
+	/* before the blocks are checked and marked used */
+	if (mode == repair && rbl->disktype == ID_PFS3_DISK)
+		RelinkIndex(mainanodenr);
 
 	guard = MaxAnodeChain();
 	for (anodenr = mainanodenr; anodenr; anodenr = anodenr == loopend ? 0 : dirnode.next)
@@ -1974,15 +1985,14 @@ static bool LoadDirNode(uint32 nr, UWORD tag, uint32 mainanodenr, uint32 max, ui
 /* Check an indexed directory (PFS\3): the first block has tag 0 and names
  * the index, an index block or a root block over index blocks, with items
  * sorted by key. Each item names a leaf (tag IXT_LEAF) whose entries are
- * sorted by hash within the range of the item, and every block of the
- * chain but the first is a leaf of the index or one of its index and root
- * blocks. A directory without an index has blocks with tag 0, and leaves
- * and index or root blocks that an unfinished reindex left. An
- * index or root block written before indexing was last switched on
- * (index_epoch) is not valid.
+ * sorted by hash within the range of the item. The chain holds every block
+ * the index names, and every block of it but the first is one of them. A
+ * directory without an index has blocks with tag 0, and leaves and index or
+ * root blocks that an unfinished reindex left. An index or root block written
+ * before indexing was last switched on (index_epoch) is not valid.
  * Repair drops the index: the first block names none, and the index, root
  * and leaf blocks become blocks with tag 0, which the handler scans as
- * before.
+ * before. RelinkIndex ran before it and put back what the chain had lost.
  */
 static error_t CheckIndex(uint32 mainanodenr)
 {
@@ -1991,7 +2001,7 @@ static error_t CheckIndex(uint32 mainanodenr)
 	struct direntry *de;
 	struct ixnode *ixr, *ixi, one;
 	uint32 anodenr, ptr, guard, max, nleaves = 0, nparts, j, i, key, prev, lo, hi, *leaves = NULL,
-		*parts = NULL, nblocks = 0;
+		*parts = NULL, nblocks = 0, nfound = 0;
 	bool valid = true, first, inrange, lohas;
 	/* without the extension that holds the epoch no index is valid */
 	uint32 epoch = rext.data ? rext.data->index_epoch : rbl->datestamp + 1;
@@ -2070,14 +2080,19 @@ static error_t CheckIndex(uint32 mainanodenr)
 				leaves[nleaves++] = ixi->item[i].anodenr;
 				first = true;
 				prev = 0;
-				for (de = FIRSTENTRY(&blk); de->next; de = NEXTENTRY(de))
+				for (de = FIRSTENTRY(&blk); DirEntryFits(de, &blk) && de->next; de = NEXTENTRY(de))
 				{
+					if (offsetof(struct direntry, startofname) + de->nlength > de->next)
+						break;
 					key = NameHash(&de->nlength);
 					if ((!first && key < prev) || (lohas && key < lo) || (inrange && key >= hi))
 						valid = false;
 					prev = key;
 					first = false;
 				}
+				/* an entry or its name runs past the end */
+				if (!DirEntryFits(de, &blk) || de->next)
+					valid = false;
 			}
 		}
 	}
@@ -2109,6 +2124,7 @@ static error_t CheckIndex(uint32 mainanodenr)
 				;
 			if (anodenr != ptr && j == nparts)
 				valid = false;
+			nfound++;
 			continue;
 		}
 		/* an empty block with tag 0 that the handler could not free yet */
@@ -2117,7 +2133,11 @@ static error_t CheckIndex(uint32 mainanodenr)
 		if (blk.data->not_used != IXT_LEAF ||
 			!nleaves || !bsearch(&anodenr, leaves, nleaves, sizeof(uint32), CmpAnode))
 			valid = false;
+		nfound++;
 	}
+	/* the chain misses a block that the index names */
+	if (valid && ptr && nfound != nleaves + nparts + (ixr != &one))
+		valid = false;
 
 	if (valid && ptr)
 	{
@@ -2127,7 +2147,7 @@ static error_t CheckIndex(uint32 mainanodenr)
 	/* no valid index: an error in check, else the handler indexes it unless too long */
 	if (nblocks)
 		CountIndex(nblocks + 1, !valid && mode != repair ? IXS_ERROR :
-			nblocks > max * max * 3 / 8 ? IXS_TOOLARGE : IXS_NONE);
+			nblocks > IX_MAXCHAIN(max) ? IXS_TOOLARGE : IXS_NONE);
 	if (valid)
 		goto done;
 	if (mode != repair)
@@ -2161,6 +2181,86 @@ done:
 	pfsfree(leaves);
 	pfsfree(parts);
 	return error;
+}
+
+/* Links the blocks that the index of the directory names, but its chain of
+ * anodes does not reach, behind the last one it reaches, in the order of
+ * the index. What cannot be read is left to CheckIndex.
+ */
+static void RelinkIndex(uint32 mainanodenr)
+{
+	canode_t node, tail;
+	c_dirblock_t blk;
+	struct ixnode *n;
+	uint32 ptr, epoch, max, guard, i, j, nindex, count = 0, *nrs = NULL, *sorted = NULL, *hit;
+	UBYTE *met = NULL;
+	bool linked = false, nomem = true;
+
+	if (!(blk.data = pfscalloc(1, SIZEOF_RESBLOCK)))
+		goto done;
+	blk.mode = check;
+	n = (struct ixnode *)blk.data->entries;
+	epoch = rext.data ? rext.data->index_epoch : rbl->datestamp + 1;
+	max = (SIZEOF_RESBLOCK - offsetof(dirblock_t, entries) - sizeof(struct ixnode)) / sizeof(struct ixitem);
+	if (!GetAnode(&tail, mainanodenr, false) || volume.getblock((cachedblock_t *)&blk, tail.blocknr) ||
+		blk.data->not_used || !(ptr = IX_INDEX(blk.data)))
+	{
+		nomem = false;
+		goto done;
+	}
+
+	/* the root block, the index blocks, then their leaves */
+	nindex = LoadDirNode(ptr, IXT_ROOT, mainanodenr, max, epoch, &blk) ? n->count : 0;
+	if (!(nrs = pfscalloc(1 + (nindex ? nindex : 1) * (max + 1), sizeof(uint32))))
+		goto done;
+	nrs[count++] = ptr;
+	for (i = 0; i < nindex; i++)
+		nrs[count++] = n->item[i].anodenr;
+	for (j = nindex ? 1 : 0, nindex = count; j < nindex; j++)
+		if (LoadDirNode(nrs[j], IXT_INDEX, mainanodenr, max, epoch, &blk))
+			for (i = 0; i < n->count; i++)
+				nrs[count++] = n->item[i].anodenr;
+
+	sorted = pfscalloc(count, sizeof(uint32));
+	met = pfscalloc(count, 1);
+	if (!sorted || !met)
+		goto done;
+	nomem = false;
+	memcpy(sorted, nrs, count * sizeof(uint32));
+	qsort(sorted, count, sizeof(uint32), CmpAnode);
+	for (guard = MaxAnodeChain(); tail.next; tail = node)
+	{
+		if (!guard-- || !GetAnode(&node, tail.next, false))
+			goto done;
+		if ((hit = bsearch(&node.nr, sorted, count, sizeof(uint32), CmpAnode)))
+			met[hit - sorted] = 1;
+	}
+	for (i = 0; i < count; i++)
+	{
+		hit = bsearch(&nrs[i], sorted, count, sizeof(uint32), CmpAnode);
+		if (met[hit - sorted] || nrs[i] == mainanodenr || !GetAnode(&node, nrs[i], false) ||
+			node.clustersize != 1 || volume.getblock((cachedblock_t *)&blk, node.blocknr) ||
+			blk.data->id != DBLKID || blk.data->anodenr != mainanodenr ||
+			(blk.data->not_used != IXT_LEAF && !IX_ISMETA(blk.data)))
+			continue;
+		met[hit - sorted] = 1;
+		tail.next = node.nr;
+		SaveAnode(&tail, tail.nr);
+		node.next = 0;
+		SaveAnode(&node, node.nr);
+		tail = node;
+		linked = true;
+	}
+	if (linked)
+		fixedfileerror("Directory blocks of the index put back into the chain");
+
+done:
+	if (nomem)
+		addfileerror("Out of memory, blocks only the index names are not put back");
+	pfsfree(blk.data);
+	pfsfree(nrs);
+	pfsfree(sorted);
+	pfsfree(met);
 }
 
 /* Is there a usable entry at 'de'? The entry chain is walked by adding

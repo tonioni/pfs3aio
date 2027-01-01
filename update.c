@@ -759,14 +759,7 @@ static BOOL CommitRoot (globaldata *g)
 void CheckUpdate (ULONG rtbf_threshold, globaldata *g)
 {
 	if (IsCheckUpdateNeeded(rtbf_threshold))
-	{
 		UpdateDisk (g);
-
-		if (g->rootblock->reserved_free <= RESFREE_THRESHOLD)
-			alloc_data.res_alert = TRUE;
-		else
-			alloc_data.res_alert = FALSE;
-	}
 }
 
 

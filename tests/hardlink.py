@@ -30,23 +30,13 @@ import largefile64 as L  # noqa: E402
 SIZE = 700
 
 
-def make_link(b, root, name, to):
-    target, _ = b.locate(0, to)
-    with b._lock:
-        _, link_name = b._alloc_bstr(name)
-        b.launcher.send_packet(b.state, L.ACTION_MAKE_LINK, [root, link_name, target, L.LINK_HARD])
-        r = b._run_until_replies()
-    b.free_lock(target)
-    return bool(r) and r[-1][2] != 0
-
-
 def run(b):
     check = L.check
     data = L.pattern(1, SIZE)
     check("write F", L.put(b, "F", data), True)
     root, _ = b.locate(0, "")
-    check("link LNK", make_link(b, root, "LNK", "F"), True)
-    check("link LNK2", make_link(b, root, "LNK2", "F"), True)
+    check("link LNK", L.make_link(b, root, "LNK", "F"), True)
+    check("link LNK2", L.make_link(b, root, "LNK2", "F"), True)
     check("read through LNK", b.read_file("/LNK", SIZE, 0), data)
 
     res = b.delete_object(root, "F")

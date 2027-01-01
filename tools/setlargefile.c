@@ -12,7 +12,7 @@
 #include "versions.h"
 
 #define TEMPLATE "VOLUME/A,ENABLE/S"
-#define ACTION_SET_LARGEFILE 2223
+#include "../pfs3packets.h"
 #define ID_PFS_DISK	(0x50465302L)	/*	'PFS\2' */
 
 UBYTE *version = "$VER: Setlargefile " SETLARGEFILE_REVISION " (" SETLARGEFILE_DATE ") by Toni Wilen";

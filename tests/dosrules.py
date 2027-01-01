@@ -21,7 +21,10 @@ file on a block boundary reads what the other appended there, also in a new
 anode apart from the old ones.
 
 A hard link takes the size of its file when a handle closes, also a size
-another handle made and this one changed back.
+another handle made and this one changed back. It shares date, protection and
+owner with its file or directory whichever name they are set through, and has
+a comment of its own. Setting them through a soft link fails with
+ERROR_IS_SOFT_LINK, so dos.library goes on to the target.
 
 Open with MODE_READWRITE is shared: two of them on one file both succeed and
 read it, MODE_NEWFILE still fails with ERROR_OBJECT_IN_USE beside either.
@@ -48,7 +51,7 @@ from pathlib import Path
 
 from amifuse.startup_runner import ACTION_END, ACTION_INHIBIT
 from amitools.vamos.lib.dos.Error import (
-    ERROR_BAD_NUMBER, ERROR_DEVICE_NOT_MOUNTED, ERROR_INVALID_COMPONENT_NAME, ERROR_LOCK_COLLISION,
+    ERROR_BAD_NUMBER, ERROR_DEVICE_NOT_MOUNTED, ERROR_INVALID_COMPONENT_NAME, ERROR_IS_SOFT_LINK, ERROR_LOCK_COLLISION,
     ERROR_LOCK_TIMEOUT, ERROR_NOT_A_DOS_DISK, ERROR_NOT_IMPLEMENTED, ERROR_OBJECT_IN_USE,
     ERROR_OBJECT_NOT_FOUND, ERROR_OBJECT_WRONG_TYPE, ERROR_RECORD_NOT_LOCKED)
 
@@ -336,6 +339,87 @@ def link_size(p):
     check("cut linked back to 1000 bytes", set_size(b, cut, 1000), 1000)
     b.close_file(cut)
     check("link size after the close", p.entries()["link"]["size"], 1000)
+    check("write emptied", p.put("/emptied", b"abc"), "ok")
+    check("hard link to emptied", p.link("emptylink", "emptied"), "ok")
+    fh, _ = p.keep_open("emptied", "new")
+    b.close_file(fh)
+    check("link size after an open that empties the file", p.entries()["emptylink"]["size"], 0)
+
+
+def packet(p, kind, name, value):
+    """ACTION_SET_PROTECT, _COMMENT, _DATE or _OWNER on a name in the root."""
+    b = p.b
+    with b._lock:
+        nb = b._alloc_bstr(name)[1]
+        if kind == "date":
+            mem = b.vh.alloc.alloc_memory(12, label="DATE")
+            for i, n in enumerate(value):
+                b.mem.w32(mem.addr + 4 * i, n)
+            value = mem.addr
+        elif kind == "comment":
+            value = b._alloc_bstr(value)[1]
+        b.launcher.send_packet(b.state, {"protect": 21, "comment": 28, "date": 34, "owner": 1036}[kind],
+                               [0, p.root, nb, value])
+        r = b._run_until_replies()
+    return p.reply((r[-1][2], r[-1][3]) if r else None)
+
+
+def listed(p):
+    """What ExNext shows of the root: name -> (protection, date, owner, comment)."""
+    b, found = p.b, {}
+    lock = b.locate(0, "")[0]
+    fib = b.vh.alloc.alloc_memory(L.FIB64, label="FIB").addr
+    kind = 23
+    while True:
+        with b._lock:
+            b.launcher.send_packet(b.state, kind, [lock, fib >> 2])
+            r = b._run_until_replies()
+        if not r or not r[-1][2]:
+            break
+        if kind == 24:
+            text = [bytes(b.mem.r8(fib + o + 1 + i) for i in range(b.mem.r8(fib + o))).decode("latin-1")
+                    for o in (8, 144)]
+            found[text[0]] = (b.mem.r32(fib + 116), tuple(b.mem.r32(fib + 132 + 4 * i) for i in range(3)),
+                              b.mem.r32(fib + 224), text[1])
+        kind = 24
+    b.free_lock(lock)
+    return found
+
+
+def link_properties(p):
+    b = p.b
+    check("write props", p.put("/props", b"abc"), "ok")
+    check("CreateDir propdir", p.mkdir("propdir"), "ok")
+    for name in ("props", "propdir"):
+        link, late = name + "link", name + "late"
+        check("hard link to " + name, p.link(link, name), "ok")
+        for i, through in enumerate((link, name)):
+            want = (0x101 + i, (7000 + i, 60, 100), 0x10002 + i)
+            got = [packet(p, k, through, v) for k, v in zip(("protect", "date", "owner"), want)]
+            check("set through " + through, got, ["ok"] * 3)
+            seen = listed(p)
+            check("%s after it" % name, seen[name][:3], want)
+            check("%s after it" % link, seen[link][:3], want)
+        check("hard link to %s with properties" % name, p.link(late, name), "ok")
+        check("%s has them" % late, listed(p)[late][:3], want)
+        check("comment on " + link, packet(p, "comment", link, "mine"), "ok")
+        check("comments", [listed(p)[n][3] for n in (name, link, late)], ["", "mine", ""])
+    check("write props again", p.put("/props", b"abcd"), "ok")
+    seen = listed(p)
+    check("propslink after the write", seen["propslink"][:3], seen["props"][:3])
+    with b._lock:
+        mem = b.vh.alloc.alloc_memory(8, label="TO")
+        for i, c in enumerate(b"props\0"):
+            b.mem.w8(mem.addr + i, c)
+        b.launcher.send_packet(b.state, L.ACTION_MAKE_LINK, [p.root, b._alloc_bstr("soft")[1], mem.addr, 1])
+        r = b._run_until_replies()
+    check("soft link", bool(r and r[-1][2]), True)
+    before = listed(p)
+    got = [packet(p, k, "soft", v) for k, v in (("protect", 1), ("date", (1, 2, 3)), ("owner", 9))]
+    check("set through a soft link", got, [err(ERROR_IS_SOFT_LINK)] * 3)
+    check("nothing changed", listed(p), before)
+    check("comment on a soft link", packet(p, "comment", "soft", "own"), "ok")
+    return {n: v for n, v in listed(p).items() if n.startswith(("props", "soft"))}
 
 
 def read_all(b, path):
@@ -426,6 +510,7 @@ def main():
         wide = long_names(p, 106)
         end_of_node(p)
         link_size(p)
+        linked = link_properties(p)
         shared_opens(p)
         with_records = has_records(p)
         if with_records:
@@ -439,6 +524,8 @@ def main():
     try:
         kept(b, *short, "after a remount")
         kept(b, *wide, "after a remount")
+        seen = listed(PathPackets(b))
+        check("links after a remount", {n: seen.get(n) for n in linked}, linked)
         check("link size after a remount", {e["name"]: e["size"] for e in b.list_dir_path("/")}.get("link"), 1000)
         for name, data in filter(None, written):
             check("%s read back after a remount" % name, read_all(b, name) == data, True)

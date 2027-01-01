@@ -18,13 +18,7 @@
 #include "versions.h"
 
 #define TEMPLATE "VOLUME/A,FILENAMESIZE/N"
-#define ACTION_SLEEP 2200
-#define ACTION_UPDATE_ANODE 2201
-#define ACTION_AFS_INFO 2202
-#define ACTION_AFS_CONFIG 2203
-#define ACTION_CREATE_ROLLOVER 2205
-#define ACTION_SET_ROLLOVER 2206
-#define ACTION_SET_FNSIZE 2222
+#include "../pfs3packets.h"
 #define ID_PFS_DISK	(0x50465302L)	/*	'PFS\2' */
 
 UBYTE *version = "$VER: Setfnsize " SETFNSIZE_REVISION " (" SETFNSIZE_DATE ") by Michiel Pelt";

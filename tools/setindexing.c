@@ -11,7 +11,7 @@
 #include "versions.h"
 
 #define TEMPLATE "VOLUME/A,ON/S,OFF/S,REINDEX/S"
-#define ACTION_SET_INDEXING 2224
+#include "../pfs3packets.h"
 #define ID_PFS2_DISK	(0x50465302L)	/*	'PFS\2' */
 
 UBYTE *version = "$VER: SetIndexing " SETINDEXING_REVISION " (" SETINDEXING_DATE ")";

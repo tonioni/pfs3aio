@@ -61,7 +61,7 @@ struct direntry {
 	UBYTE next; BYTE type; ULONG anode; ULONG fsize;
 	UWORD creationday, creationminute, creationtick;
 	UBYTE protection, nlength, startofname, pad;
-	ULONG xlink; UWORD xfsizex;			/* stand-ins for the extra fields */
+	ULONG xlink; UWORD xfsizex, xuid, xgid; ULONG xprot;			/* stand-ins for the extra fields */
 };
 struct cachedblock { int dummy; };
 struct cdirblock { ULONG used; struct { ULONG anodenr; } blk; };
@@ -72,9 +72,9 @@ struct deldirinfo { ULONG special; struct volumedata *volume; };
 union objectinfo { struct fileinfo file; struct volumeinfo volume; struct deldirinfo deldir; };
 struct canode { ULONG clustersize, blocknr, next, nr; };
 struct anodechain { int dummy; };
-struct extrafields { ULONG link; ULONG virtualsize; ULONG rollpointer; UWORD fsizex; };
+struct extrafields { ULONG link; UWORD uid, gid; ULONG prot; ULONG virtualsize; ULONG rollpointer; UWORD fsizex; };
 typedef struct globaldata {
-	struct volumedata *currentvolume; int fnsize, dirextension, blockshift; ULONG locknr; int indexing;
+	struct volumedata *currentvolume; int fnsize, dirextension, blockshift; ULONG locknr; int indexing; BOOL dirty;
 } globaldata;
 
 static struct { BOOL res_alert; } alloc_data;
@@ -123,8 +123,12 @@ static BOOL SaveAnode(struct canode *a, ULONG nr, globaldata *g)
 }
 static BOOL FreeAnode(ULONG nr, globaldata *g) { (void)g; if (nfreed < 8) freed[nfreed] = nr; nfreed++; return TRUE; }
 static void GetExtraFields(struct direntry *d, struct extrafields *x)
-{ memset(x, 0, sizeof(*x)); x->link = d->xlink; x->fsizex = d->xfsizex; }
-static void AddExtraFields(struct direntry *d, struct extrafields *x) { d->xlink = x->link; d->xfsizex = x->fsizex; }
+{ memset(x, 0, sizeof(*x)); x->link = d->xlink; x->fsizex = d->xfsizex; x->uid = d->xuid; x->gid = d->xgid; x->prot = d->xprot; }
+static void AddExtraFields(struct direntry *d, struct extrafields *x) { d->xlink = x->link; d->xfsizex = x->fsizex; d->xuid = x->uid; d->xgid = x->gid; d->xprot = x->prot; }
+static int updates;
+static void UpdateDisk(globaldata *g) { updates++; g->dirty = 0; }
+static BOOL SetExtraFields(struct fileinfo *f, struct extrafields *x, SIPTR *e, globaldata *g)
+{ (void)e; (void)g; AddExtraFields(f->direntry, x); return TRUE; }
 static ULONG GetDEFileSize32(struct direntry *d, globaldata *g) { (void)g; return d->fsize; }
 static BOOL MakeBlockDirty(struct cachedblock *b, globaldata *g) { (void)b; (void)g; dirty++; return TRUE; }
 static BOOL FetchObject(ULONG dir, ULONG anodenr, union objectinfo *r, SIPTR *e, globaldata *g)
@@ -249,6 +253,18 @@ static void test_walks(void)
 	ok = UpdateLinks(&master, &gd);
 	check(ok == TRUE && fetches == 3 && dirty == 3, "UpdateLinks: a short chain is walked completely");
 	check(linkent[10].fsize == 123456 && linkent[12].fsize == 123456, "UpdateLinks: the size reaches every link");
+	reset(); build_chain(first, 3); master.xlink = first;
+	master.creationday = 7; master.creationminute = 8; master.creationtick = 9; master.protection = 5;
+	master.xuid = 1; master.xgid = 2; master.xprot = 0x500;
+	linkent[11].xlink = 20;
+	ok = UpdateLinks(&master, &gd);
+	check(ok == TRUE && linkent[12].creationday == 7 && linkent[12].creationminute == 8 && linkent[12].creationtick == 9 &&
+		linkent[12].protection == 5, "UpdateLinks: date and protection reach every link");
+	check(linkent[11].xuid == 1 && linkent[11].xgid == 2 && linkent[11].xprot == 0x500 && linkent[11].xlink == 20,
+		"UpdateLinks: the owner reaches every link, which keeps its object");
+	reset(); build_chain(first, 3); master.xlink = first; alloc_data.res_alert = 1; gd.dirty = 1; updates = 0;
+	ok = UpdateLinks(&master, &gd);
+	check(ok == TRUE && updates == 1, "UpdateLinks: an update when the reserved blocks run low");
 	reset(); master.xlink = 0;
 	check(UpdateLinks(&master, &gd) == TRUE && get_calls == 0, "UpdateLinks: no links, nothing to do");
 	for (k = 0; k < NLENS; k++) {

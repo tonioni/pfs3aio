@@ -39,4 +39,4 @@ Without `NONINTERACTIVE`, pfsdoctor asks before it changes the volume in a way t
 
 ## Return code
 
-pfsdoctor returns 0 also when it finds or fixes errors, so read its output.
+pfsdoctor returns 0 also when it finds or fixes errors, so read its output. It returns 10 when the scan did not finish, for example after Ctrl-C, a cancelled question or an error that keeps CHECK from going on, and 20 when it could not start.
