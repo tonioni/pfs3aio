@@ -92,6 +92,8 @@ int main(void)
 	expect("another key, then the end", ask("x\n", "cancel"), 0);
 	expect("ok only, RETURN", ask("\n", NULL), 1);
 	expect("ok only, input at its end", ask("", NULL), 1);
+	expect("RETURN", ask("x\n1\n", NULL), 1);
+	expect("the next question gets a line of its own", guiAskUser("Question", "ok", "cancel"), 1);
 	aborting = true;
 	expect("Ctrl-C, then 1", ask("1\n", "cancel"), 0);
 	aborting = false;

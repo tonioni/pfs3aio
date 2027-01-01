@@ -1,4 +1,4 @@
-/* LIVE @src init.c @func PadDosEnvec
+/* LIVE @src init.c @func PadDosEnvec @src pfsdoctor/device.c @func PartitionEnv
  *
  * Proof of the short-DosEnvec handling. Lifts the checkout's real
  * PadDosEnvec and asserts CORRECT behaviour:
@@ -11,7 +11,9 @@
  *     DosType, so the filesystem is not registered under, and the mount
  *     does not test, a DosType that is not in the table (tables of 14 and
  *     15 entries included);
- *   - a table too short to locate the partition is refused.
+ *   - a table too short to locate the partition is refused;
+ *   - pfsdoctor, pfstrim and pfsformat take the same values (PartitionEnv), and the
+ *     default for a MaxTransfer of 0, which the handler sets in Initialize.
  * A tree that refuses short tables or reads past them FAILS this test.
  */
 #include <stdio.h>
@@ -35,9 +37,16 @@ struct DosEnvec {
 #define DE_MEMBUFTYPE  12
 #define DE_MAXTRANSFER 13
 #define DE_MASK        14
+#define DE_BOOTPRI     15
 #define DE_DOSTYPE     16
 
-#include "gen/PadDosEnvec.c"                 /* the REAL function from ../../init.c */
+struct FileSysStartupMsg { void *fssm_Environ; };
+#define BADDR(p) (p)
+#define CopyMem(from, to, n) memcpy(to, from, n)
+#define min(a, b) ((a) < (b) ? (a) : (b))
+
+#include "gen/PadDosEnvec.c"                 /* the REAL functions of the tree */
+#include "gen/PartitionEnv.c"
 
 static void check(int ok, const char *what)
 {
@@ -61,7 +70,8 @@ static ULONG *guarded(ULONG n, char **map, long *len)
 static void run(ULONG n)
 {
     ULONG ref[32];
-    struct DosEnvec copy, *r;
+    struct FileSysStartupMsg fssm;
+    struct DosEnvec copy, tool, *r;
     ULONG i, *buf;
     char *map;
     long len;
@@ -72,8 +82,13 @@ static void run(ULONG n)
     for (i = 1; i <= n; i++) buf[i] = 1000 + i;
     memcpy(ref, buf, (n + 1) * sizeof(ULONG));
     memset(&copy, 0xA5, sizeof copy);
+    memset(&tool, 0xA5, sizeof tool);
 
     r = PadDosEnvec((struct DosEnvec *)buf, &copy);
+    fssm.fssm_Environ = buf;
+    PartitionEnv(&fssm, &tool);
+    for (i = 1; r && i <= DE_DOSTYPE; i++)
+        check(i == DE_NUMBUFFERS || i == DE_BOOTPRI || ((ULONG *)&tool)[i] == ((ULONG *)r)[i], "the tools take another value");
     sprintf(what, "TableSize %u", n);
     printf("  %-14s -> %s\n", what, r == NULL ? "refused" : r == (struct DosEnvec *)buf ? "as is" : "padded copy");
 
@@ -94,6 +109,11 @@ static void run(ULONG n)
     check(r->de_Mask == (n >= DE_MASK ? 1000 + DE_MASK : 0xFFFFFFFE), "Mask");
     check(r->de_DosType == 0, "padded copy holds a DosType");
 done:
+    if (n >= DE_MAXTRANSFER) {
+        buf[DE_MAXTRANSFER] = 0;
+        PartitionEnv(&fssm, &tool);
+        check(tool.de_MaxTransfer == 0x20000, "MaxTransfer 0 in the tools");
+    }
     munmap(map, len);
 }
 

@@ -53,6 +53,7 @@ typedef LONG int32;
 typedef WORD int16;
 typedef BYTE int8;
 #include <stdbool.h>
+#include <setjmp.h>
 
 typedef LONG SIPTR;
 typedef ULONG IPTR;
@@ -64,10 +65,8 @@ typedef ULONG IPTR;
 #define ROOTBLOCK 2
 #define FNSIZE 108
 #define PATHSIZE 256
-#define FILENAMESIZE 32
-#define DNSIZE 32
 #define CMSIZE 80
-#define MAX_ENTRYSIZE (sizeof(struct direntry) + FILENAMESIZE + CMSIZE + 32)
+#define MAX_ENTRYSIZE 254	/* the most the one byte direntry.next holds, as in blocks.h */
 #define LONGS_PER_BMB ((rbl->reserved_blksize/4)-3)
 #define INDEX_PER_BLOCK ((rbl->reserved_blksize - 3*4) / sizeof(LONG))
 #define ANODES_PER_BLOCK ((rbl->reserved_blksize - 4*4) / sizeof(anode_t))
@@ -117,12 +116,15 @@ struct NSDeviceQueryResult
  * to prevent it to be considered a loaded cacheline.
  */
 #define CL_UNUSED 1
+/* bytes per cache line, whatever the block size */
+#define CACHELINEBYTES 32768
 struct cacheline
 {
 	struct cacheline *next;
 	struct cacheline *prev;
 	uint32 blocknr;			/* 1 == unused */
 	bool dirty;
+	uint16 bad[CACHELINEBYTES / 512];	/* for a block that could not be read: 1 + the bytes in front of its bad sector */
 	uint8 *data;
 };
 
@@ -133,6 +135,7 @@ struct cache
 	uint32 linesize;			// linesize in blocks
 	uint32 nolines;
 	uint32 blocksize;
+	uint32 good;				/* block read last without an error, CL_UNUSED: none */
 	struct cacheline *cachelines;
 };
 
@@ -142,7 +145,7 @@ extern struct cache cache;
  * Blocks
  **************************************/
 
-enum mode {check=0, info, build, repair, search, unformat, done};
+enum mode {check=0, info, build, repair, unformat, done};
 extern enum mode mode;
 
 /* mode for cached block can be:
@@ -214,8 +217,10 @@ extern c_extensionblock_t rext;
  * StandardScan
  **************************************/
 
-/* abort flag, filled by trap */
+/* CTRL-C was pressed, set by __chkabort() */
 extern bool aborting;
+
+extern BOOL noninteractive;
 
 /* maxima
  */
@@ -287,7 +292,7 @@ typedef enum {
 #define BM_COMPARE	4
 #define BM_FINISHED	8
 
-#define InvalidBitmap(bitmap)	(bitmap->valid = false)
+#define InvalidBitmap(bitmap)	do { if (bitmap) (bitmap)->valid = false; } while (0)
 #define IsBitmapValid(bitmap)	(bitmap && bitmap->valid)
 
 typedef struct 
@@ -316,6 +321,7 @@ typedef struct {
 	uint32 disksize;			/* disksize in blocks */
 	uint32 disksizenative;
 	uint32 fulldisksizenative;
+	uint32 oldsize;			/* disksize of the volume before it was cut to the partition, 0: it was not */
 	uint32 lastreserved;		/* rel blocknr, last reserved block */
 	uint32 blocksize;		/* physical blocksize in bytes */
 	int16 blockshift;
@@ -325,7 +331,6 @@ typedef struct {
 	/* info
 	 */
 	char diskname[34];
-	int fnsize;
 
 	/* Access */
 	error_t (*getblock)(cachedblock_t *blok, uint32 bloknr);
@@ -379,6 +384,8 @@ extern struct stats
 	int blockschecked;
 	int numerrors;
 	int errorsfixed;
+	int passerrors;		/* messages of this pass: errors not fixed at once */
+	int passfixed;		/* and fixes */
 	int	numfiles;
 	int numdirs;
 	int	numsoftlink;
@@ -403,15 +410,17 @@ void ExitFullScan(void);
 error_t AllocBuildBlocks(void);
 uint32 fs_AllocResBlock(void);
 error_t Repartition(uint32 bloknr);
-error_t BuildBootBlock(void);
-error_t BuildRootBlock(rootblock_t *rbl);
+uint32 FormatResblocksize(void);
+error_t BuildRootBlock(rootblock_t *rbl, bool before);
 error_t BuildRext(c_extensionblock_t *rext);
-error_t BuildIndexBlock(c_indexblock_t *blk, uint16 bloktype, uint32 seqnr);
+error_t BuildIndexBlock(c_indexblock_t *blk, uint16 bloktype, uint32 seqnr, bool needchild);
 error_t BuildBitmapBlock(c_bitmapblock_t *blk, uint32 seqnr);
 void SearchBlocks(scanelement_t el[], uint32 seqlow, uint32 seqhigh, uint32 start, uint32 stop, uint16 bloktype);
 uint32 SearchBlock(uint16 bloktype, uint32 seqnr, uint32 last, uint32 datestamp, uint32 anodenr, uint32 parent);
+bool IsReservedId(void *data);
+uint32 BitmapLastReserved(rootblock_t *rbl, uint32 *cluster);
 uint32 SearchLastReserved(volume_t *vol);
-uint32 SearchFileSystem(int32 startblok, int32 endblok);
+uint32 SearchFileSystem(uint32 startblok, uint32 endblok);
 
 /**********************************************************************/
 /*                        Lists                                       */
@@ -453,7 +462,11 @@ void *AllocBufMem(uint32 size);
 void FreeBufMem (void *mem);
 int DoSCSICommand(UBYTE *data, ULONG datalen, UBYTE *command, UWORD commandlen, UBYTE direction);
 UBYTE *BCPLtoCString(STRPTR dest, UBYTE *src);
+void PartitionEnv(struct FileSysStartupMsg *fssm, struct DosEnvec *env);
 BOOL DetectAccessmode(UBYTE *buffer, BOOL scsidirectfirst);
+BOOL SetAccessmode(UBYTE *buffer);
+extern UBYTE *detectbuf;
+void SetBlocksize(int blocklogshift);
 
 /* reflect updated stats in gui */
 void guiUpdateStats(void);
@@ -471,13 +484,13 @@ void enterblock(uint32 blocknr);
 void exitblock(void);
 
 /* device.c */
-/* bytes per cache line, whatever the block size */
-#define CACHELINEBYTES 32768
 /* blocks per cache line */
 #define CACHELINESIZE(blocksize) max(1, CACHELINEBYTES / (blocksize))
 error_t InitCache(uint32 linesize, uint32 nolines, uint32 blocksize);
 error_t c_GetBlock(uint8 *data, uint32 bloknr, uint32 bytes);
+uint32 c_GetFront(uint8 *data, uint32 bloknr);
 error_t c_WriteBlock(uint8 *data, uint32 bloknr, uint32 bytes);
+bool c_ClearBlock(uint32 bloknr, uint32 bytes);
 void UpdateCache(void);
 void FreeCache(void);
 
@@ -485,7 +498,10 @@ void FreeCache(void);
 BOOL AccessTest(void);
 cachedblock_t *GetBuildBlock(uint16 bloktype, uint32 seqnr);
 error_t GetResBlock(cachedblock_t *blok, uint16 bloktype, uint32 seqnr, bool fix);
+void FillHole(c_anodeblock_t *blk, uint32 offset);
 bool GetAnode(canode_t *anode, uint32 anodenr, bool fix);
+uint32 AnodeDate(uint32 anodenr);
+uint32 AnodeBlock(uint32 anodenr);
 bool SaveAnode(canode_t *anode, uint32 nr);
 
 /* standardsscan.c */
@@ -494,6 +510,9 @@ bool GetPFS2Revision(char *vstring);
 error_t vol_GetBlock(cachedblock_t *blok, ULONG bloknr);
 error_t vol_WriteBlock(cachedblock_t *blok);
 bool IsRootBlock(rootblock_t *r);
+bool WasFree(uint32 blocknr);
+uint32 LastReservedBefore(uint32 last);
+bool SizeFits(rootblock_t *r, uint32 disksize, int blocklogshift);
 error_t ResBlockUsed(uint32 bloknr);
 error_t RepairSuperIndex(uint32 *bloknr, uint32 seqnr);
 error_t RepairAnodeIndex(uint32 *bloknr, uint32 seqnr);
@@ -509,9 +528,13 @@ void KillReservedBitmap(void);
 ULONG GetDEFileSize(struct direntry *direntry, struct extrafields *extra, ULONG *high);
 ULONG GetDDFileSize(struct deldirentry *dde, ULONG *high);
 
+/* only during StandardScan(): without memory it ends, they never return NULL */
 void *pfsmalloc(size_t);
 void *pfscalloc(size_t, size_t);
 void pfsfree(void*);
+/* ends StandardScan with an error_t from where nothing more can be decided */
+extern jmp_buf giveup;
+
 
 #if defined(__SASC)
 void __regargs __chkabort(void);

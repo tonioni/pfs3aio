@@ -11,7 +11,7 @@
 
 A full scan builds a `PFS\1` or `PFS\2` rootblock. The handler then uses the volume without the index and scans every directory.
 
-`index_epoch` of the rootblock extension is the rootblock datestamp at the last switch on. An index or root block with an older datestamp is not valid. A repair that builds a new rootblock extension or takes an older copy of it on a `PFS\3` volume sets it to the rootblock datestamp + 1, so no index written before is valid then, as the handler does when it makes a new one. Without a rootblock extension no index is valid.
+`index_epoch` of the rootblock extension is the rootblock datestamp at the last switch on. An index or root block with an older datestamp is not valid: the handler does not use it and indexes the directory anew, so `CHECK` counts the directory as one without an index, and `REPAIR` drops the old one. The same holds for an index block that got entries, or was freed, while indexing was off. A repair that builds a new rootblock extension or takes an older copy of it on a `PFS\3` volume sets it to the rootblock datestamp + 1, so no index written before is valid then, as the handler does when it makes a new one. Without a rootblock extension no index is valid.
 
 ## Hash
 
@@ -32,7 +32,7 @@ The standard scan checks each directory after its entries (`RepairDir`), then ca
 
 ## Repair
 
-Before it checks the blocks of a directory, repair looks for blocks the index names that the chain does not reach, as after a cut chain, and links them behind the last block (`RelinkIndex`). They keep their files. Then it checks the index as above.
+Before it checks the blocks of a directory, repair looks for blocks the index names that the chain does not reach, as after a cut chain, and links them behind the first block (`RelinkIndex`). They keep their files. Then it checks the index as above.
 
 Repair of an index that is not valid drops it: the first block names none, and every block of the chain gets tag 0. The handler then scans the directory and reindexes it on its own once the volume is idle; `setindexing VOLUME: REINDEX` makes the index at once. Emptied index and root blocks stay in the chain as empty directory blocks, and the handler frees them at an update.
 

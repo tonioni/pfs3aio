@@ -29,6 +29,8 @@ static BOOL fixed = FALSE;
 
 void clearstats(void)
 {
+	stats.passerrors =
+	stats.passfixed =
 	stats.numfiles =
 	stats.numdirs =
 	stats.numsoftlink =
@@ -52,6 +54,7 @@ void adderror(char *message, ...)
 	if (message)
 	{
 		va_list parms;
+		stats.passerrors++;
 		va_start(parms, message);
 		strcpy(msgbuffer, "ERROR:");
 		vsprintf(msgbuffer + strlen(msgbuffer), message, parms);
@@ -64,13 +67,15 @@ void adderror(char *message, ...)
 
 void fixederror(char *message, ...)
 {
-	if (mode == check)
+	if (mode == check || mode == info)
 	{
 		adderror(message);
 		return;
 	}
 
 	adderror(NULL);
+	stats.passfixed++;
+	aborting = false;		/* a repair that has begun is finished */
 
 	if (!fixed)
 	{
