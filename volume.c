@@ -1231,7 +1231,7 @@ LONG _NormalErrorMsg(CONST_STRPTR melding, APTR arg, ULONG notargets, globaldata
 
 
 /* Don't show up a error requester. Used by GetCurrentRoot */
-static LONG NoErrorMsg(CONST_STRPTR melding, APTR arg, ULONG dummy, globaldata *g)
+LONG NoErrorMsg(CONST_STRPTR melding, APTR arg, ULONG dummy, globaldata *g)
 {
 	return 0;
 }

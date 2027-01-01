@@ -8,6 +8,8 @@
  * A tree whose retry: label sits above the fs-block->native-sector conversion
  * re-applies blocklogshift on retry and issues commands far outside the
  * partition -- this test FAILS. With the fix it restarts in range and PASSES.
+ * A transfer that always fails tells ErrorRequest how often it was tried, else
+ * that would try without an end.
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -28,17 +30,16 @@ typedef struct globaldata {
 #define BLOCKSHIFT       (g->blockshift)
 #define BLOCKNATIVESHIFT (g->blockshift - g->blocklogshift)
 
-static ULONG nat_lo, nat_hi; static int oob, ncmd, callno, fault_fired, retries;
+static ULONG nat_lo, nat_hi; static int oob, ncmd, callno, retries, dead;
 static BOOL BoundsCheck(BOOL w, ULONG b, ULONG n, globaldata *g){(void)w;(void)b;(void)n;(void)g;return 1;}
 static BOOL DoSCSICommand(UBYTE *d, ULONG dl, ULONG ml, UBYTE *cmd, UBYTE dir, globaldata *g){
     (void)d;(void)dl;(void)ml;(void)dir;(void)g;
     ULONG lba = *((ULONG*)&cmd[2]);
     ncmd++; if (lba < nat_lo || lba >= nat_hi) oob++;
-    if (++callno == 2 && !fault_fired) { fault_fired = 1; return 0; }   /* fail 2nd once */
-    return 1;
+    return !dead && ++callno != 2;   /* the 2nd fails once */
 }
-static BOOL ErrorRequest(BOOL w, UWORD s, ULONG b, ULONG t, globaldata *g){
-    (void)w;(void)s;(void)b;(void)t;(void)g; return (++retries <= 4); }   /* Retry, capped */
+static BOOL ErrorRequest(BOOL w, UWORD s, ULONG b, ULONG t, ULONG tried, globaldata *g){
+    (void)w;(void)s;(void)b;(void)t;(void)g; return tried == retries && ++retries <= 4; }   /* Retry, capped */
 
 #include "gen/RawReadWrite_DS.c"             /* the REAL function from ../../disk.c */
 
@@ -50,10 +51,12 @@ int main(void) {
     nat_lo = blocknr << g.blocklogshift;
     nat_hi = nat_lo + (blocks << g.blocklogshift);
     UBYTE buf[1 << 20];
-    RawReadWrite_DS(0 /*write*/, buf, blocks, blocknr, &g);
+    ULONG rc = RawReadWrite_DS(0 /*write*/, buf, blocks, blocknr, &g);
 
-    printf("  native range [%u,%u): %d SCSI commands, %d outside\n", nat_lo, nat_hi, ncmd, oob);
-    if (oob == 0) { printf("  PASS: every retried command stayed in the partition\n"); return 0; }
-    printf("  FAIL: %d command(s) issued OUTSIDE the partition on retry\n", oob);
-    return 1;
+    printf("  native range [%u,%u): %d SCSI commands, %d outside, error %u\n", nat_lo, nat_hi, ncmd, oob, rc);
+    CHECK(!oob && !rc, "every retried command stayed in the partition (%d outside, error %u)", oob, rc);
+    dead = 1; ncmd = retries = 0;
+    rc = RawReadWrite_DS(0, buf, blocks, blocknr, &g);
+    CHECK(ncmd == 5 && !oob && rc == ERROR_NOT_A_DOS_DISK, "one that always fails: %d tries, each told as one more, error %u", ncmd, rc);
+    return fails != 0;
 }

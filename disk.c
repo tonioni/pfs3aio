@@ -1739,7 +1739,7 @@ static BOOL DoSCSICommand(UBYTE *data, ULONG datalen, ULONG minlen, UBYTE *comma
 		g->scsicmd.scsi_Status = 128 + err;
 		return FALSE;
 	}		
-	if (g->scsicmd.scsi_Status)
+	if (g->scsicmd.scsi_Status || g->scsicmd.scsi_Actual == (ULONG)-1)	/* -1: as in RawReadWrite_TD */
 		return FALSE;
 	if (minlen > 0 && g->scsicmd.scsi_Actual < minlen) {
 		g->scsicmd.scsi_Status = 0xff;
@@ -1764,13 +1764,26 @@ static BOOL BoundsCheck(BOOL write, ULONG blocknr, ULONG blocks, globaldata *g)
 	return TRUE;
 }
 
-static BOOL ErrorRequest(BOOL write, ULONG errnum, ULONG blocknr, ULONG blocks, globaldata *g)
+static BOOL ErrorRequest(BOOL write, ULONG errnum, ULONG blocknr, ULONG blocks, ULONG tried, globaldata *g)
 {
 	ULONG args[5];
 	UBYTE scsierr[1 + 18 * 3 + 1];
 
 	if (g->dc.quiet)
 		return FALSE;
+	/* Nobody can be asked while the root of a volume that is to be mounted is looked for
+	 * (ProbeRootBlock): what a card does not name is tried again at once. Each read is
+	 * one block there, a larger one could get the rest from another disk
+	 */
+	if (!errnum && tried < 4 && g->ErrorMsg == NoErrorMsg && !g->currentvolume)
+		return TRUE;
+	/* At first nobody is asked: a card can give the blocks with one of the next commands.
+	 * A device that names what is wrong has tried it itself: once more is enough.
+	 * Not on a floppy: the look drops the track that is not written yet
+	 */
+	if (!g->trackdisk && tried < (errnum && errnum != TDERR_NotSpecified ? 1 : 4) &&
+		g->currentvolume && g->ErrorMsg == _NormalErrorMsg && CheckCurrentVolumeBack(g))
+		return !g->newvolumepending;
 	scsierr[0] = 0;
 	args[0] = g->tdmode;
 	args[1] = errnum;
@@ -1820,7 +1833,7 @@ static ULONG RawReadWrite_DS(BOOL write, UBYTE *buffer, ULONG blocks, ULONG bloc
 	UBYTE cmdbuf[10];
 	ULONG transfer, maxtransfer;
 	UBYTE *io_buffer;
-	ULONG io_blocks, io_blocknr;
+	ULONG io_blocks, io_blocknr, tried = 0;
 
 	if(blocknr == (ULONG)-1)   // blocknr of uninitialised anode
 		return 1;
@@ -1838,12 +1851,10 @@ retry:
 	 * in fs blocks made every transfer fail with ERROR_BAD_NUMBER when
 	 * MaxTransfer < 8 fs blocks (e.g. 0x4000 with 4K blocks), and
 	 * needlessly limited chunks to 1/2^blocklogshift of MaxTransfer.
-	 * The ~7 alignment keeps chunks a multiple of the logical block
-	 * size (blocklogshift <= 3).
 	 */
 	maxtransfer = min(g->maxtransfermax, g->dosenvec->de_MaxTransfer) >> BLOCKNATIVESHIFT;
 	maxtransfer = min(65535, maxtransfer); // SCSI READ/WRITE(10) max transfer
-	maxtransfer &= ~7;
+	maxtransfer &= ~((1UL << g->blocklogshift) - 1);
 	if (!maxtransfer) {
 		return ERROR_BAD_NUMBER;
 	}
@@ -1865,7 +1876,7 @@ retry:
 		if (!DoSCSICommand(io_buffer, transfer << BLOCKNATIVESHIFT, 0, cmdbuf, write ? SCSIF_WRITE : SCSIF_READ, g))
 		{
 			PROFILE_ON();
-			if (ErrorRequest(write, g->scsicmd.scsi_Status, io_blocknr, transfer, g))
+			if (ErrorRequest(write, g->scsicmd.scsi_Status, io_blocknr, transfer, tried++, g))
 				goto retry;
 			return ERROR_NOT_A_DOS_DISK;
 		}
@@ -1892,9 +1903,8 @@ retry:
 static ULONG RawReadWrite_TD(BOOL write, UBYTE *buffer, ULONG blocks, ULONG blocknr, globaldata *g)
 {
 	struct IOExtTD *request;
-	ULONG realblocknr;
-	ULONG io_length, io_transfer, io_offset, io_actual = 0, io_startblock = 0;
-	UBYTE *io_buffer;
+	ULONG realblocknr, tried = 0, all = blocks;
+	ULONG io_transfer, single = 0, done = 0;	/* so many sectors go one by one; bytes done of this block */
 
 	DB(Trace(1, write ? "RawWrite" : "RawRead", "%ld blocks from %ld + %ld\n", blocks, blocknr, g->firstblock));
 
@@ -1923,89 +1933,61 @@ retry:
 	if (!BoundsCheck(write, realblocknr, blocks, g))
 		return ERROR_SEEK_ERROR;
 
-	io_length = blocks << BLOCKSHIFT;
-	io_offset = realblocknr << BLOCKSHIFT;
-	io_buffer = buffer;
-	if (g->tdmode >= ACCESS_TD64) {
-		// upper 32 bit of offset
-		io_actual = realblocknr >> (32 - BLOCKSHIFT);
-		io_startblock = realblocknr;
-	}
-
-	while(io_length > 0)
+	while(blocks > 0)
 	{
-		io_transfer = min(io_length, min(g->maxtransfermax, g->dosenvec->de_MaxTransfer));
+		io_transfer = min(blocks << BLOCKSHIFT, min(g->maxtransfermax, g->dosenvec->de_MaxTransfer));
 		io_transfer &= ~BLOCKSIZEMASK;
 		if (!io_transfer) {
 			return ERROR_BAD_NUMBER;
 		}
+		if (single)	/* a card that fails with several sectors can give each of them alone */
+			io_transfer = 1 << BLOCKNATIVESHIFT;
 		request = g->request;
 		request->iotd_Req.io_Command = write ? CMD_WRITE : CMD_READ;
 		request->iotd_Req.io_Length  = io_transfer;
-		request->iotd_Req.io_Data    = io_buffer;       // bufmemtype ??
-		request->iotd_Req.io_Offset  = io_offset;
+		request->iotd_Req.io_Data    = buffer + done;       // bufmemtype ??
+		request->iotd_Req.io_Offset  = (realblocknr << BLOCKSHIFT) + done;
+		request->iotd_Req.io_Actual  = 0;	/* not every device sets it */
 		if (g->tdmode >= ACCESS_TD64) {
-			request->iotd_Req.io_Actual = io_actual;
+			// upper 32 bit of offset
+			request->iotd_Req.io_Actual = realblocknr >> (32 - BLOCKSHIFT);
 			request->iotd_Req.io_Command = g->tdmode == ACCESS_NSD ? (write ? NSCMD_TD_WRITE64 : NSCMD_TD_READ64) : (write ? TD_WRITE64 : TD_READ64);
 		}
 		PROFILE_OFF();
-		if (DoIO((struct IORequest*)request) != 0)
+		/* the card drivers of Emu68 tell a transfer that failed only with -1 there */
+		if (DoIO((struct IORequest*)request) != 0 || request->iotd_Req.io_Actual == (ULONG)-1)
 		{
 			PROFILE_ON();
-			if (ErrorRequest(write, request->iotd_Req.io_Error, realblocknr, io_transfer >> BLOCKSHIFT, g))
+			if (g->trackdisk)
+			{	/* it writes a track later: what failed can be the one with the blocks in front */
+				buffer -= (all - blocks) << BLOCKSHIFT;
+				blocknr -= all - blocks;
+				blocks = all;
+			}
+			else if (!single)
+				single = io_transfer >> BLOCKNATIVESHIFT;
+			if (ErrorRequest(write, request->iotd_Req.io_Error, realblocknr, (io_transfer + BLOCKSIZEMASK) >> BLOCKSHIFT, tried++, g))
 				goto retry;
 			return ERROR_NOT_A_DOS_DISK;
 		}
 		PROFILE_ON();
-		io_buffer += io_transfer;
-		io_length -= io_transfer;
-		if (g->tdmode >= ACCESS_TD64) {
-			io_startblock += (io_transfer >> BLOCKSHIFT);
-			io_offset = io_startblock << BLOCKSHIFT;
-			io_actual = io_startblock >> (32-BLOCKSHIFT);
-		} else {
-			io_offset += io_transfer;
-		}
+		if (single)
+			single--;
+		tried = single != 0;	/* the sectors left of that command had their first try in it */
+		done += io_transfer;
+		if (done < BLOCKSIZE)
+			continue;
+		/* "Retry" goes on behind this, but not on a floppy */
+		buffer += done;
+		done >>= BLOCKSHIFT;
+		blocks -= done;
+		blocknr += done;
+		realblocknr += done;
+		done = 0;
 	}
 
 	return 0;
 }
-
-#if TRACKDISK
-static ULONG TD_Format(UBYTE *buffer, ULONG blocks, ULONG blocknr, globaldata *g)
-{
-	struct IOExtTD *request;
-	ULONG realblocknr;
-
-	DB(Trace(1, "TD_Format", "%ld blocks from %ld + %ld\n", blocks, blocknr,
-			g->firstblock));
-
-retry_format:
-	if (blocknr == (ULONG)-1)  // blocknr of uninitialised anode
-		return(1);
-
-	realblocknr = blocknr + g->firstblock;
-	if (!BoundsCheck(TRUE, realblocknr, 1, g))
-		return ERROR_SEEK_ERROR;
-
-	request = g->request;
-	request->iotd_Req.io_Command = TD_FORMAT;
-	request->iotd_Req.io_Length  = blocks*BLOCKSIZE;
-	request->iotd_Req.io_Data    = buffer;      // bufmemtype ??
-	request->iotd_Req.io_Offset  = realblocknr*BLOCKSIZE;
-	PROFILE_OFF();
-	if(DoIO((struct IORequest*)request) != 0)
-	{
-		PROFILE_ON();
-		if (ErrorRequest(TRUE, request->iotd_Req.io_Error, realblocknr, 1, g))
-			goto retry_format;
-		return ERROR_NOT_A_DOS_DISK;
-	} 
-	PROFILE_ON();
-	return 0;
-}
-#endif /* TRACKDISK */
-
 
 #endif /* TD64 */
 

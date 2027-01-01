@@ -20,6 +20,7 @@ BOOL CheckVolume(struct volumedata * , BOOL , SIPTR * , globaldata * );
 
 LONG ErrorMsg(CONST_STRPTR, APTR, globaldata *);
 LONG _NormalErrorMsg(CONST_STRPTR, APTR, ULONG, globaldata * );
+LONG NoErrorMsg(CONST_STRPTR, APTR, ULONG, globaldata * );
 #define NormalErrorMsg(a,b,c) _NormalErrorMsg(a,b,c,g)
 
 void GetDriveGeometry(globaldata * );
