@@ -88,14 +88,14 @@ pfsdoctor:
 	$(MAKE) -C pfsdoctor CC=$(CC)
 
 # The volume setting tools in tools/: setdeldir, setfnsize, setlargefile,
-# setindexing, and pfsformat.
-TOOLS = tools/setdeldir tools/setfnsize tools/setlargefile tools/setindexing tools/pfsformat
+# setindexing, pfsformat, and pfsupdate, which writes the handler into the RDB.
+TOOLS = tools/setdeldir tools/setfnsize tools/setlargefile tools/setindexing tools/pfsformat tools/pfsupdate
 tools:
 	$(MAKE) -C tools CC=$(CC)
 
 # AmigaGuide documentation, generated from docs/*.md with md2guide of the
 # amiga-toolchain image, run in it when md2guide is not installed.
-GUIDES = docs/pfsdoctor.guide docs/setdeldir.guide docs/setfnsize.guide docs/setlargefile.guide docs/setindexing.guide docs/pfsformat.guide
+GUIDES = docs/pfsdoctor.guide docs/setdeldir.guide docs/setfnsize.guide docs/setlargefile.guide docs/setindexing.guide docs/pfsformat.guide docs/pfsupdate.guide
 GUIDE_VERSION ?= 20.0
 TOOLCHAIN_IMAGE ?= ghcr.io/pulchart/amiga-toolchain:latest
 MD2GUIDE ?= $(if $(shell command -v md2guide 2>/dev/null),md2guide,podman run --rm --security-opt label=disable \
@@ -146,6 +146,7 @@ archive: dist.readme.in $(GUIDES)
 	  printf 'pfsdoctor: disk check and repair tool\n'; \
 	  printf 'setdeldir, setfnsize, setlargefile, setindexing: volume setting tools\n'; \
 	  printf 'pfsformat: format with a reserved area of a chosen size\n'; \
+	  printf 'pfsupdate: writes the handler into the RDB of a drive\n'; \
 	} > "$$stage/$$package/Build.txt"; \
 	(cd "$$stage" && $(LHA) co5 "$$package.lha" "$$package"); \
 	$(LHA) t "$$stage/$$package.lha"; \
