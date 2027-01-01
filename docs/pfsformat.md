@@ -1,7 +1,7 @@
 # pfsformat
 
 ```
-pfsformat DEVICE=DRIVE/K/A,NAME/K/A,NOICONS/S,QUICK/S,DELDIRBLOCKS=DD/K/N,FILENAMESIZE=FNSIZE/K/N,VERIFY/S,RESERVED/K,NOINDEXING/S
+pfsformat DEVICE=DRIVE/K/A,NAME/K/A,NOICONS/S,QUICK/S,DELDIRBLOCKS=DD/K/N,FILENAMESIZE=FNSIZE/K/N,VERIFY/S,RESERVED/K,INDEXING/S
 ```
 
 Formats a partition as a PFS3 volume and erases everything on it. It lists the parameters and asks to press Enter first, and Ctrl-C stops it. Input that ends before an Enter stops it too, so a script feeds it a file holding an empty line, as in `pfsformat <enter.txt DRIVE=DH1: NAME=Work QUICK`. After the format it prints the size of the reserved area and of the data area. Every failure returns 20, except a missing icon and a handler without indexed directories, which it only reports.
@@ -16,7 +16,7 @@ Formats a partition as a PFS3 volume and erases everything on it. It lists the p
 | `DELDIRBLOCKS`, `DD` | 2 | blocks of the delete directory, 0 to 32, 0 switches it off |
 | `FILENAMESIZE`, `FNSIZE` | 32 | file names up to one character less than the value, from 32 to 107 |
 | `RESERVED` | from the partition size | size of the reserved area in KiB, or in MB with `m` such as `200m` |
-| `NOINDEXING` | off | leaves indexed directories off, so the volume stays `PFS\1` or `PFS\2` |
+| `INDEXING` | off | switches on indexed directories, which makes the volume `PFS\3` |
 
 Example: `pfsformat DEVICE=DH1: NAME=Work QUICK RESERVED=200m`
 
@@ -50,4 +50,4 @@ The reserved blocks are 1 KiB up to about 101 GiB, 2 KiB up to about 411 GiB and
 
 ## Indexed directories
 
-The new volume gets indexed directories (`PFS\3`), so a lookup in a large directory reads a few blocks instead of the whole directory (see `docs/indexing.md`). Handlers without indexing and boot ROMs with an older PFS3 do not mount `PFS\3`, so a partition that one of them has to read, such as a boot partition, takes `NOINDEXING`. A handler without indexing formats the volume without it and pfsformat says so. `setindexing` switches it on or off later.
+With `INDEXING` the new volume gets indexed directories (`PFS\3`), so a lookup in a large directory reads a few blocks instead of the whole directory (see `docs/indexing.md`). Handlers without indexing and boot ROMs with an older PFS3 do not mount `PFS\3`: leave it out when one of them has to read the partition, as when the RDB or the ROM still holds an older one. A handler without indexing formats the volume without it and pfsformat says so. `setindexing` switches it on or off later.

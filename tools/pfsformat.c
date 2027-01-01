@@ -14,7 +14,7 @@
 #include "versions.h"
 #include "../pfs3disk.h"
 
-#define TEMPLATE "DEVICE=DRIVE/K/A,NAME/K/A,NOICONS/S,QUICK/S,DELDIRBLOCKS=DD/K/N,FILENAMESIZE=FNSIZE/K/N,VERIFY/S,RESERVED/K,NOINDEXING/S"
+#define TEMPLATE "DEVICE=DRIVE/K/A,NAME/K/A,NOICONS/S,QUICK/S,DELDIRBLOCKS=DD/K/N,FILENAMESIZE=FNSIZE/K/N,VERIFY/S,RESERVED/K,INDEXING/S"
 #define DEVICE 0
 #define NAME 1
 #define NOICONS 2
@@ -23,7 +23,7 @@
 #define FNS 5
 #define VERIFY 6
 #define RESERVED 7
-#define NOINDEXING 8
+#define INDEXING 8
 
 #define ACTION_SET_DELDIR 2221
 #define ACTION_SET_FNSIZE 2222
@@ -250,7 +250,7 @@ int main(void)
 			break;
 		}
 		/* the new volume is empty: nothing to reindex */
-		if (!args[NOINDEXING] && !VolumePkt(msgport, ACTION_SET_INDEXING, 1))
+		if (args[INDEXING] && !VolumePkt(msgport, ACTION_SET_INDEXING, 1))
 		{
 			if (IoErr() == ERROR_ACTION_NOT_KNOWN)
 				PutStr("Indexed directories are not supported by this device\n");
@@ -292,7 +292,7 @@ static void PrintParameters(UBYTE *drive, UBYTE *name, ULONG kib)
 	else
 		PutStr("Delete directory  off\n");
 	Printf("File names        up to %ld characters\n", fns - 1);
-	Printf("Indexing          %s\n", args[NOINDEXING] ? "off" : "on");
+	Printf("Indexing          %s\n", args[INDEXING] ? "on" : "off");
 	Printf("Icons             %s\n\n", args[NOICONS] ? "no" : "yes");
 }
 
