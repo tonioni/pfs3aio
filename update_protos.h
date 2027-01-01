@@ -3,6 +3,9 @@ update.c
  */
 
 BOOL UpdateDisk(globaldata * );
+ULONG RootSum(struct rootblock *);
+void KnowExtension(struct volumedata *);
+ULONG WriteRoot(ULONG blocks, globaldata *);
 
 BOOL MakeBlockDirty(struct cachedblock * , globaldata * );
 WORD FreeEmptyDBlk(struct cachedblock *, globaldata *);

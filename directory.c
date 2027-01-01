@@ -292,7 +292,6 @@ static BOOL FillFib(struct direntry *direntry, struct cdirblock *dirblock, struc
 #if DELDIR
 static struct deldirentry *SearchInDeldir(STRPTR delname, union objectinfo *result, SIPTR *error, globaldata *g);
 static BOOL IsDelfileValid(struct deldirentry *dde, struct cdeldirblock *ddblk, SIPTR *error, globaldata *g);
-static LONG BlockTaken(struct canode *anode, globaldata *g);
 static BOOL FillDelfileFib(struct deldirentry *dde, ULONG slotnr, struct FileInfoBlock *fib, globaldata *g);
 static struct deldirentry *GetDeldirEntry(IPTR *nr, SIPTR *error, globaldata *g);
 static ULONG FillInDDEData(struct ExAllData *buffer, LONG type, UWORD nameoffset, struct deldirentry *dde, ULONG ddenr, ULONG spaceleft, globaldata *g);
@@ -6250,7 +6249,7 @@ static BOOL PendingFree(ULONG blocknr, ULONG size, globaldata * g)
 /*
  * Check if the blocks referenced by an anode are taken (pending frees are not)
  */
-static LONG BlockTaken(struct canode *anode, globaldata * g)
+LONG BlockTaken(struct canode *anode, globaldata * g)
 {
 	ULONG size, bmoffset, bmseqnr, field, i, j, blocknr;
 	ULONG startbit, endbit;

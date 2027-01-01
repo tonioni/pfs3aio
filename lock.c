@@ -261,7 +261,6 @@ struct listentry *MakeListEntry (union objectinfo *info, listtype type, SIPTR *e
 			listentry->lock.fl_Key = listentry->anodenr;
 			// listentry->lock.fl_Volume = MKBADDR(MKBADDR(newinfo.file.dirblock->volume->devlist);
 			// listentry->volume = newinfo.file.dirblock->volume;
-
 			fe->anodechain = GetAnodeChain (listentry->anodenr, g);
 			if (!fe->anodechain) {
 				*error = ERROR_NO_FREE_STORE;
@@ -343,9 +342,6 @@ void RemoveListEntry (listentry_t *entry, globaldata *g)
 	/* get volume */
 	volume = entry->volume;
 
-	/* remove from list */
-	MinRemove (entry);
-
 	/* update FileLock link */
 	previous = (struct MinList *)entry->prev;
 	if (!IsHead(entry))
@@ -356,6 +352,9 @@ void RemoveListEntry (listentry_t *entry, globaldata *g)
 		else
 			((listentry_t *)previous)->lock.fl_Link = 0;
 	}
+
+	/* remove from list, last: a node that was removed need not have its neighbours any more */
+	MinRemove (entry);
 	entry->lock.fl_Task = NULL;
 #if RECORDLOCKING
 	if (g->records)
@@ -371,15 +370,14 @@ void RemoveListEntry (listentry_t *entry, globaldata *g)
 		{
 			DB(Trace(1,"RemoveListEntry", "killing volumedata\n"));
 
-//			LockDosList (LDF_VOLUMES|LDF_READ);
-			Forbid ();
-			RemDosEntry ((struct DosList *)volume->devlist);
-			FreeDosEntry ((struct DosList *)volume->devlist);
-			/* unlink from g->volumes before freeing, like DiskRemoveSequence */
-			MinRemove (volume);
-			FreeVolumeResources (volume, g);
-//			UnLockDosList (LDF_VOLUMES|LDF_READ);
-			Permit ();
+			/* dos list locked: a task holding it may stand on the entry. Take
+			 * it out now (writers hold the list in Forbid), free it later */
+			if (!FreeGoneVolumes (volume, g))
+			{
+				Forbid ();
+				RemDosEntry ((struct DosList *)volume->devlist);
+				Permit ();
+			}
 		}
 		/* update doslist->dl_LockList if necessary
 		*/
@@ -392,6 +390,36 @@ void RemoveListEntry (listentry_t *entry, globaldata *g)
 			Permit ();
 		}
 	}
+}
+
+/* FreeGoneVolumes
+**
+** takes 'volume' (if not NULL) out of the dos list and frees every volume
+** that is gone and has no locks left, with the dos list locked: then no
+** task can still stand on their entries
+** returns FALSE if the dos list was locked: nothing done
+*/
+BOOL FreeGoneVolumes (struct volumedata *volume, globaldata *g)
+{
+  struct volumedata *next;
+
+	if (!AttemptLockDosList (LDF_VOLUMES|LDF_WRITE))
+		return FALSE;
+
+	if (volume)
+		RemDosEntry ((struct DosList *)volume->devlist);
+	for (volume = HeadOf (&g->volumes); (next = volume->next); volume = next)
+	{
+		if (volume != g->currentvolume && IsMinListEmpty (&volume->fileentries))
+		{
+			FreeDosEntry ((struct DosList *)volume->devlist);
+			MinRemove (volume);
+			FreeVolumeResources (volume, g);
+		}
+	}
+
+	UnLockDosList (LDF_VOLUMES|LDF_WRITE);
+	return TRUE;
 }
 
 void FreeListEntry(listentry_t *entry, globaldata *g)

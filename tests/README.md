@@ -213,6 +213,20 @@ uv run tests/hardlink.py [--driver pfs3aio] [--pds]
 
 Makes two hard links to a file and deletes the file. The first link has to become the file, with its size and content, and the second link has to follow it. A compiler that lets `CreateLink` skip the link field of the file fails this by leaving the link dangling. Needs `amifuse` and `rdbtool` like the test above and takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
 
+## torn root write
+
+```sh
+make
+uv run tests/tornroot.py [--driver pfs3aio] [--blocksize 512] [--keep]
+```
+
+The rootblock and the reserved bitmap behind it go out in one write. The image gets the first sector of the last such write in front of the rest of the one before it, as a power cut in the middle leaves it.
+
+- **Torn root:** every file has to read, a write and a delete are refused with 213 Disk not validated, and nothing on the disk changes. The same with an unfinished delete in the rootblock extension.
+- **Whole root:** the volume takes a file.
+
+Takes seconds. `.github/workflows/blackbox-test.yml` runs it as a job of its own.
+
 ## many hard links
 
 ```sh

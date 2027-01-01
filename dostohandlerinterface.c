@@ -596,6 +596,42 @@ void InhibitedCommands(struct DosPacket *action, globaldata *g)
 	}
 }
 
+/*
+ * NewVolume waits for the dos list to remove a volume that failed to mount,
+ * and the task holding the list may wait for one of our packets (AddDosEntry
+ * autodoc): answer them as an inhibited handler does, and fail those that
+ * would act on the half mounted volume or the handler.
+ */
+void FailQueuedPackets(globaldata *g)
+{
+  struct Message *msg;
+  struct DosPacket *action;
+
+	while ((msg = GetMsg(g->msgport)))
+	{
+		action = (struct DosPacket *)msg->mn_Node.ln_Name;
+		switch (action->dp_Type)
+		{
+			case ACTION_INHIBIT:
+			case ACTION_FORMAT:
+			case ACTION_DIE:
+			case ACTION_SERIALIZE_DISK:
+			case ACTION_DISK_INFO:
+			case ACTION_INFO:
+			case ACTION_IS_PFS2:
+				action->dp_Res1 = DOSFALSE;
+				action->dp_Res2 = ERROR_NOT_A_DOS_DISK;
+				break;
+
+			default:
+				InhibitedCommands(action, g);
+				break;
+		}
+		ReturnPacket(action, g->msgport, g);
+	}
+	Delay(5);
+}
+
 
 #if EXTRAPACKETS
 

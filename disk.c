@@ -1768,7 +1768,9 @@ static BOOL ErrorRequest(BOOL write, ULONG errnum, ULONG blocknr, ULONG blocks, 
 {
 	ULONG args[5];
 	UBYTE scsierr[1 + 18 * 3 + 1];
-	
+
+	if (g->dc.quiet)
+		return FALSE;
 	scsierr[0] = 0;
 	args[0] = g->tdmode;
 	args[1] = errnum;
@@ -1797,15 +1799,19 @@ static BOOL ErrorRequest(BOOL write, ULONG errnum, ULONG blocknr, ULONG blocks, 
 	while ((g->ErrorMsg)(write ? AFS_ERROR_WRITE_ERROR : AFS_ERROR_READ_ERROR, args, 2, g))
 	{
 		if (CheckCurrentVolumeBack(g))
-			return TRUE;
+			return !g->newvolumepending;	/* changed elsewhere: what we know of it is old */
 	}
 	if (!g->softprotect)
 	{
 		g->softprotect = 1;
 		g->protectkey = ~0;
+		g->lasterror = NULL;
 	}
 	if (g->currentvolume)
 		g->currentvolume->numsofterrors++;
+	/* perhaps only this error tells that another disk is in the drive; not in the look itself */
+	if (g->currentvolume && g->ErrorMsg == _NormalErrorMsg)
+		CheckCurrentVolumeBack(g);
 	return FALSE;
 }
 
@@ -1892,7 +1898,21 @@ static ULONG RawReadWrite_TD(BOOL write, UBYTE *buffer, ULONG blocks, ULONG bloc
 
 	DB(Trace(1, write ? "RawWrite" : "RawRead", "%ld blocks from %ld + %ld\n", blocks, blocknr, g->firstblock));
 
+	/* Another disk is in the drive, or ours was changed elsewhere (CheckCurrentVolumeBack).
+	 * What comes from it is not what this volume has there, and what goes by that would
+	 * damage both
+	 */
+	if (g->newvolumepending && g->currentvolume)
+		return ERROR_DEVICE_NOT_MOUNTED;
+
 retry:
+#if SCSIDIRECT
+	/* "Retry" can have found that only this way works now: past 4 GB the
+	 * commands below would reach another block */
+	if (g->tdmode == ACCESS_DS)
+		return RawReadWrite_DS(write, buffer, blocks, blocknr, g);
+#endif
+
 	if(blocknr == (ULONG)-1)   // blocknr of uninitialised anode
 		return 1;
 
@@ -1991,29 +2011,19 @@ retry_format:
 
 ULONG RawRead(UBYTE *buffer, ULONG blocks, ULONG blocknr, globaldata *g)
 {
-#if (TRACKDISK || TD64 || NSD) && SCSIDIRECT
-	if (g->tdmode == ACCESS_DS)
-		return RawReadWrite_DS(FALSE, buffer, blocks, blocknr, g);
-	else
-		return RawReadWrite_TD(FALSE, buffer, blocks, blocknr, g);
-#elif SCSIDIRECT
-	return RawReadWrite_DS(FALSE, buffer, blocks, blocknr, g);
-#else
+#if TRACKDISK || TD64 || NSD
 	return RawReadWrite_TD(FALSE, buffer, blocks, blocknr, g);
+#else
+	return RawReadWrite_DS(FALSE, buffer, blocks, blocknr, g);
 #endif
 }
 
 ULONG RawWrite(UBYTE *buffer, ULONG blocks, ULONG blocknr, globaldata *g)
 {
-#if (TRACKDISK || TD64 || NSD) && SCSIDIRECT
-	if (g->tdmode == ACCESS_DS)
-		return RawReadWrite_DS(TRUE, buffer, blocks, blocknr, g);
-	else
-		return RawReadWrite_TD(TRUE, buffer, blocks, blocknr, g);
-#elif SCSIDIRECT
-	return RawReadWrite_DS(TRUE, buffer, blocks, blocknr, g);
-#else
+#if TRACKDISK || TD64 || NSD
 	return RawReadWrite_TD(TRUE, buffer, blocks, blocknr, g);
+#else
+	return RawReadWrite_DS(TRUE, buffer, blocks, blocknr, g);
 #endif
 }
 
@@ -2482,12 +2492,20 @@ BOOL detectaccessmode(UBYTE *buffer, globaldata *g)
 
 /*************************************************************************/
 
+/* The drive stores what it still holds in its cache. Until then it may store
+ * the writes in any order.
+ */
+void FlushDrive(globaldata *g)
+{
+	g->request->iotd_Req.io_Command = CMD_UPDATE;
+	DoIO((struct IORequest *)g->request);
+}
+
 void UpdateAndMotorOff(globaldata *g)
 {
 	struct IOExtTD *request = g->request;
 
-	request->iotd_Req.io_Command = CMD_UPDATE;
-	DoIO((struct IORequest *)request);
+	FlushDrive(g);
 
 	request->iotd_Req.io_Command = TD_MOTOR;
 	request->iotd_Req.io_Length  = 0;

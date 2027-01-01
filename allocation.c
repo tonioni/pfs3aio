@@ -1158,6 +1158,29 @@ static ULONG *ReservedBit (ULONG blocknr, ULONG *mask, globaldata *g)
 	return &alloc_data.res_bitmap->bitmap[t/32];
 }
 
+/* Whether the reserved bitmap has the block of the rootblock extension free.
+ * Every commit moves the extension to a free block, so then the bitmap is not
+ * of the same commit as the rootblock in front of it: the power went in the
+ * middle of that write, and blocks in use count as free. 19.2 can write the
+ * extension over the one before instead, just before the rootblock: then the
+ * date is the one of the commit that the rootblock did not get any more, or,
+ * torn as above, a superblock is free: it does that when it moved one.
+ */
+BOOL IsRootTorn (globaldata *g)
+{
+  struct rootblockextension *rext = &g->currentvolume->rblkextension->blk;
+  ULONG *word, mask;
+  int i;
+
+	for (i = -1; i <= (g->supermode ? MAXSUPER : -1); i++)
+	{
+		word = ReservedBit(i < 0 ? g->rootblock->extension : rext->superindex[i], &mask, g);
+		if (word && (*word & mask))
+			return TRUE;
+	}
+	return (BOOL)(rext->datestamp == g->rootblock->datestamp + 1);
+}
+
 /*
  * frees reserved block, or does nothing if blocknr = 0
  * result: TRUE if the block was allocated

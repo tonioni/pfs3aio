@@ -26,6 +26,9 @@ BOOL FindObject(union objectinfo * , STRPTR , union objectinfo * , SIPTR * , glo
 BOOL GetParent(union objectinfo * , union objectinfo * , SIPTR * , globaldata * );
 
 BOOL FetchObject(ULONG diranodenr, ULONG target, union objectinfo *result, SIPTR *error, globaldata *g);
+#if DELDIR
+LONG BlockTaken(struct canode *anode, globaldata *g);
+#endif
 
 BOOL ExamineFile(listentry_t * , struct FileInfoBlock * , FSIZE * , SIPTR * , globaldata * );
 
