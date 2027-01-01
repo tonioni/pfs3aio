@@ -418,6 +418,34 @@ says whether the black-box layer ran or was SKIPPED; with `--strict` a skipped
 black-box layer is a failure, so a green result cannot mean "only the live
 tests ran".
 
+## long fill/delete/rewrite stress test
+
+`stress.sh` creates a disposable 256 MiB HDF, formats it, fills it until even a
+one-byte file fails with ENOSPC, then runs eight deterministic churn passes.
+Each pass deletes interleaved files, partially rewrites some survivors, fully
+rewrites others, fills the freed space again, remounts the volume and checks
+every byte of every remaining file against an independent content oracle.
+
+```sh
+zsh tests/stress.sh --driver /path/to/pfs3aio
+```
+
+The final HDF is retained at `build/tests/stress.hdf`.  The test can run an
+external emulator wrapper that checks it with the AmigaOS `pfsdoctor` binary;
+the wrapper must return zero only for a clean check.  `{image}` and `{driver}`
+are replaced in the command.  Because `pfsdoctor` needs an Amiga device node,
+it cannot be executed directly against a host HDF.
+
+```sh
+zsh tests/stress.sh --require-pfsdoctor \
+  --pfsdoctor-command '/path/to/run-pfsdoctor-check {image}'
+```
+
+Useful shorter-run controls include `--size 64Mi`, `--passes 2`,
+`--target-files 32` and `--seed 0x1234`.  `--image` selects an existing RDB
+base image, but it is always cloned to `--out` and only the clone is formatted
+and modified.
+
 ## Generated files
 
 `make` puts the objects in `build/normal` (or `build/largefile`) and the driver
