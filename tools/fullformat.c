@@ -4,7 +4,6 @@
  */
 #define __USE_SYSBASE
 #include <string.h>
-#include <exec/memory.h>
 #include <devices/trackdisk.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
@@ -20,19 +19,10 @@
 volume_t volume;
 
 /* the cache of the device layer is not used here */
+jmp_buf giveup;
 void adderror(char *message, ...)
 {
 	(void)message;
-}
-
-void *pfscalloc(size_t n, size_t size)
-{
-	return AllocVec(n * size, MEMF_CLEAR);
-}
-
-void pfsfree(void *mem)
-{
-	FreeVec(mem);
 }
 
 static void ShowMsg(const char *format, ...)
@@ -77,24 +67,17 @@ static BOOL trackdisk, opened;
 /* the partition of dl in native sectors; FALSE if its geometry is not usable */
 static BOOL SetupPartition(struct DosList *dl)
 {
-	struct DosEnvec *de;
 	ULONG cylsectors, sectorsize, b;
 
 	memset(&volume, 0, sizeof(volume));
 	volume.fssm = (struct FileSysStartupMsg *)BADDR(dl->dol_misc.dol_handler.dol_Startup);
-	de = (struct DosEnvec *)BADDR(volume.fssm->fssm_Environ);
-	/* a short DosEnvec gets the defaults of the handler */
-	memset(&env, 0, sizeof(env));
-	env.de_BufMemType = MEMF_PUBLIC;
-	env.de_MaxTransfer = 0x20000;
-	env.de_Mask = 0xfffffffe;
-	CopyMem(de, &env, (de->de_TableSize < DE_MASK ? de->de_TableSize : DE_MASK) * 4 + 4);
+	PartitionEnv(volume.fssm, &env);
 	volume.dosenvec = &env;
 	volume.showmsg = ShowMsg;
 	cylsectors = env.de_Surfaces * env.de_BlocksPerTrack;
 	sectorsize = env.de_SizeBlock << 2;
 	if (!cylsectors || sectorsize < 512 || sectorsize > 4096 || (sectorsize & (sectorsize - 1)) ||
-		env.de_MaxTransfer < sectorsize || (env.de_HighCyl + 1) > 0xFFFFFFFFUL / cylsectors)
+		env.de_MaxTransfer < sectorsize || env.de_HighCyl >= 0xFFFFFFFFUL / cylsectors)
 		return FALSE;
 	/* one logical block is one native sector here */
 	volume.blocksize = sectorsize;

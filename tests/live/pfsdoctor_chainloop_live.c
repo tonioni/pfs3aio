@@ -7,6 +7,8 @@
  *  - an anode linked to itself, a loop back to the first anode, a tail into
  *    a loop, a loop back to the second anode: the anode that links back;
  *  - a chain that cannot be read: 0;
+ *  - an anode that was lost: REPAIR gets its older copy on the way, and the loop
+ *    that this one leads into is found; CHECK takes the chain as it is;
  *  - the reads stay below six times the chain length.
  */
 #include <stdio.h>
@@ -22,11 +24,16 @@ typedef struct { uint32 clustersize, blocknr, next, nr; } canode_t;
 static uint32 nextof[NTAB];
 static bool used[NTAB];
 static uint32 reads;
+static uint32 lost, was;		/* a lost anode, and where its older copy leads */
+static enum mode { check, repair } mode;
 
 static bool GetAnode(canode_t *anode, uint32 anodenr, bool fix)
 {
-	(void)fix;
 	reads++;
+	if (fix && anodenr == lost) {
+		nextof[lost] = was;
+		lost = 0;
+	}
 	if (anodenr >= NTAB || !used[anodenr])
 		return false;
 	anode->nr = anodenr;
@@ -67,6 +74,17 @@ static void expect(const char *name, uint32 n, uint32 last, uint32 want)
 int main(void)
 {
 	uint32 n;
+
+	for (n = 0; n < 2; n++) {
+		uint32 got;
+
+		mode = n ? repair : check;
+		chain(9, 0);
+		lost = 6; was = 3; nextof[6] = 0;
+		got = ChainLoopEnd(1);
+		CHECK(got == (n ? 6 : 0) && nextof[6] == (n ? 3 : 0), "a lost anode, %s: %lu", n ? "repair" : "check", (unsigned long)got);
+		lost = 0;
+	}
 
 	expect("one anode, ends", 1, 0, 0);
 	expect("chain of 27, ends", 27, 0, 0);

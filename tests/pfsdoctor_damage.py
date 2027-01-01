@@ -11,7 +11,7 @@ any. The first boot formats a volume with the handler from the RDB, fills it
 and checks it. Each scenario damages a copy of that volume, then one boot runs
 pfsdoctor CHECK, REPAIR and CHECK again and lists the files. A scenario passes
 when the first CHECK reports the damage, REPAIR fixes it, the second CHECK is
-clean and no file is lost but those of a damaged dirblock or entry. On an
+clean and no file is lost. On an
 undamaged volume both CHECKs are clean and REPAIR fixes nothing. The deldir
 slots of the rootblock extension have to match the deldir size after every
 scenario. With --largefile the volume has 4096 byte blocks, so it is PFS\\2,
@@ -68,8 +68,7 @@ EndIf
 LIST = 'List PFS0: ALL FILES LFORMAT "%p%n %l" >OUT:list.txt\n'
 
 
-# Damage on the host: each takes the image and returns what it changed and,
-# for a damaged dirblock, the paths of the files it held.
+# Damage on the host: each takes the image and returns what it changed.
 
 
 def reserved_leak(path):
@@ -158,13 +157,11 @@ def extension_id(path):
 def dirblock_id(path, nr=1):
     """The second dirblock of /d lost its id."""
     img = Image(path)
-    _, blk, ents = img.chain(img.lookup("d"))[nr]
+    _, blk, _ = img.chain(img.lookup("d"))[nr]
     off = blk * img.secsize
     img.close()
     poke(path, off, b"\0\0")
-    return f"id of dirblock {blk} of /d cleared", {
-        "PFS0:d/" + name for name, _, _ in ents
-    }
+    return f"id of dirblock {blk} of /d cleared"
 
 
 def dirblock_head(path):
@@ -301,7 +298,8 @@ def extension_id_lost_update(path):
 
 def filesize_high(path):
     """A file in /c gets bits 32-47 of its size in the extra fields of its
-    directory entry, which no longer match its blocks."""
+    directory entry, which no longer match its blocks. REPAIR clears them
+    and the file stays, with its size."""
     img = Image(path)
     for _, blk, _ in img.chain(img.lookup("c")):
         b = bytearray(img.reserved(blk))
@@ -332,7 +330,7 @@ def filesize_high(path):
     off = blk * img.secsize
     img.close()
     poke(path, off, bytes(b[: end + len(entry) - size + 1]))
-    return f"fsizex of /c/{name} 1", {"PFS0:c/" + name}
+    return f"fsizex of /c/{name} 1"
 
 
 def deldir_filesize_high(path):
@@ -492,7 +490,8 @@ def ask(m, name, hdf, script, keys):
     img.close()
     with open(hdf, "r+b") as f:
         f.seek(off)
-        f.write(b"XXXX")
+        # all of it: REPAIR brings back the disktype alone without a question
+        f.write(b"XXXX" * 128)
         f.seek(off)
         before = f.read(512)
     out = m.boot(name, hdf, script, keys=keys)
@@ -511,7 +510,7 @@ def ask(m, name, hdf, script, keys):
 def question_no_input(m, name, hdf, indexing_on):
     # to RAM: first, a question without an end would fill the disk of the host
     script = (
-        "OUT:pfsdoctor PFS0: REPAIR <NIL: >RAM:ask.txt\nIf ERROR\nEcho failed >OUT:failed.txt\nEndIf\n"
+        "OUT:pfsdoctor PFS0: REPAIR <NIL: >RAM:ask.txt\nIf WARN\nEcho failed >OUT:failed.txt\nEndIf\n"
         "Type RAM:ask.txt >OUT:ask.txt\n"
     )
     return "a question with input from NIL:", ask(m, name, hdf, script, None)
@@ -522,7 +521,7 @@ def question_ctrl_c(m, name, hdf, indexing_on):
     # task that wrote to it, so the output is not redirected.
     script = (
         'Echo "FailAt 1000" >RAM:ask\nEcho "OUT:pfsdoctor PFS0: REPAIR" >>RAM:ask\n'
-        'Echo "If ERROR" >>RAM:ask\nEcho "Echo failed >OUT:failed.txt" >>RAM:ask\nEcho "EndIf" >>RAM:ask\n'
+        'Echo "If WARN" >>RAM:ask\nEcho "Echo failed >OUT:failed.txt" >>RAM:ask\nEcho "EndIf" >>RAM:ask\n'
         'Echo "Echo ended >RAM:ended" >>RAM:ask\nEcho "EndShell" >>RAM:ask\n'
         "NewShell CON:0/0/640/200/Shell FROM RAM:ask\n"
         "Lab wait\nWait 1\nIf NOT EXISTS RAM:ended\nSkip wait BACK\nEndIf\n"
@@ -749,20 +748,20 @@ SCENARIOS = [
     {
         "name": "dirblock-id",
         "damage": dirblock_id,
-        "error": "Corrupt directory block",
-        "fixed": "Removing corrupt directory block",
+        "error": "Directory block id restored",
+        "fixed": "Directory block id restored",
     },
     {
         "name": "dirblock-head",
         "damage": dirblock_head,
-        "error": "Corrupt directory block",
-        "fixed": "Removing corrupt directory block",
+        "error": "Directory block id restored",
+        "fixed": "Directory block id restored",
     },
     {
         "name": "filesize-high",
         "damage": filesize_high,
-        "error": "Invalid filesize",
-        "fixed": "Removing corrupt directory entry",
+        "error": "Invalid filesize above 4 GB",
+        "fixed": "Invalid filesize above 4 GB, cleared",
         "largefile": True,
     },
     {
@@ -1051,27 +1050,18 @@ def run(m, sc, base, work, indexing_on):
             errs.append("REPAIR did not report '{}'".format(sc["fixed"]))
     else:
         errs += ["CHECK: " + ln for ln in check1] + ["REPAIR: " + ln for ln in repair]
-    # an error only from a check that did not finish
+    # not 0 from a check that found an error or did not finish
     for check in ("check1", "check2"):
-        stopped = any(s in text(out / (check + ".txt")) for s in ("ABORTED", "Scan not finished"))
-        if (out / (check + ".failed")).exists() != stopped:
+        bad = any(s in text(out / (check + ".txt")) for s in ("ERROR:", "ABORTED", "Scan not finished"))
+        if (out / (check + ".failed")).exists() != bad:
             errs.append("return code of " + check)
     errs += ["second CHECK: " + ln for ln in lines(out / "check2.txt", "ERROR:")]
     have = set(text(out / "list.txt").splitlines())
     if not have:
         errs.append("no files listed")
-    gone = sorted(
-        f
-        for f in set(text(work / "base/out/list.txt").splitlines()) - have
-        if f.rsplit(" ", 1)[0] not in lost
-    )
+    gone = sorted(set(text(work / "base/out/list.txt").splitlines()) - have)
     if gone:
         errs.append(f"{len(gone)} files lost, e.g. {gone[0]}")
-    kept = {f.rsplit(" ", 1)[0] for f in have} & lost
-    if kept:
-        errs.append(
-            f"{len(kept)} files of the damaged block still listed, e.g. {min(kept)}"
-        )
     errs += deldir_slots(hdf)
     if "same" in sc and sc["same"](hdf) != sc["same"](base):
         errs.append(

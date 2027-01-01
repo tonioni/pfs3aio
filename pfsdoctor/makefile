@@ -3,7 +3,9 @@ CC=/opt/amiga/bin/m68k-amigaos-gcc
 
 LIBS=-lamiga -lgcc -lnix13 -s
 
-CFLAGS=-Os -m68000 -noixemul -fomit-frame-pointer
+# the day of the build, for $VER, and -fno-strict-aliasing: as in the makefile of the handler
+NOWDATE := "\"$(shell date "+%-d.%-m.%Y")\""
+CFLAGS=-Os -m68000 -noixemul -fomit-frame-pointer -fno-strict-aliasing -DREVDATE=$(NOWDATE)
 
 OBJS = console.o access.o device.o fullscan.o standardscan.o stats.o
 

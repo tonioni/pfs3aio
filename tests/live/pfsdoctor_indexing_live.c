@@ -1,5 +1,5 @@
-/* LIVE @src pfsdoctor/standardscan.c @func NameHash @func CmpAnode @func LoadDirNode @func CheckIndex @func CountIndex
- * @func ShowIndexStats @func DirEntryFits
+/* LIVE @src pfsdoctor/standardscan.c @func DirEntryFits @func NameHash @func CmpAnode @func OfDir @func LoadDirNode @func CheckIndex @func RelinkIndex
+ * @func CountIndex @func ShowIndexStats
  *
  * CheckIndex on an indexed directory (PFS\3, a B+tree on the name hash)
  * built in memory: a first block, an index block or a root block over index
@@ -25,12 +25,16 @@
  *  - a directory without an index: blocks with tag 0, and leaves and meta
  *    blocks an unfinished reindex left, are allowed; a block with another
  *    tag is reported and repair gives it tag 0;
- *  - an index block written before index_epoch is not valid; at or after
- *    the epoch it is; without a rootblock extension none is;
+ *  - an index block written before index_epoch, one with entries, or one that was freed, is
+ *    not used: no error, and REPAIR drops it; at or after the epoch it is; without a rootblock extension none is;
  *  - the counts of the summary and the line VERBOSE prints: an index, one
  *    under a root block, an index error in check, a directory of more
  *    blocks without one or longer than the handler indexes, an index repair
  *    dropped; the summary lines for each mix of counts;
+ *  - a chain that lost blocks the index names: reported; RelinkIndex links them
+ *    behind the first block, each once, and the index is valid again. The chain
+ *    of another object that a damaged anode leads into stays as it is, and so
+ *    does a block that is not one of the index of this directory;
  *  - NameHash gives the same fixed values as the handler's.
  */
 #include <stdio.h>
@@ -80,7 +84,8 @@ typedef struct canode { ULONG clustersize, blocknr, next, nr; } canode_t;
 
 #define BLKSIZE 1024
 #define MODE_INDEXING 8192
-static struct { UWORD reserved_blksize; ULONG datestamp, options; } rootblock = { BLKSIZE, 0, MODE_INDEXING };
+#define DBLKID 0x4442
+static struct { UWORD reserved_blksize; ULONG datestamp, options, lastreserved; } rootblock = { BLKSIZE, 0, MODE_INDEXING, 1000 };
 static typeof(rootblock) *rbl = &rootblock;
 #define SIZEOF_RESBLOCK (rbl->reserved_blksize)
 static enum mode mode;
@@ -89,17 +94,20 @@ static enum mode mode;
 #define NBLK 16
 static UBYTE disk[NBLK][BLKSIZE];
 static ULONG nextof[NBLK];
-static int reports, fixes, writes;
+static ULONG wide, hole;	/* the anode of two blocks, one that is lost until it is read for a repair */
+static int reports, fixes, writes, saves;
 static char last[120];
 
 static bool GetAnode(canode_t *an, uint32 nr, bool fix)
 {
-	(void)fix;
 	if (nr >= NBLK)
 		return false;
-	an->clustersize = 1; an->blocknr = nr; an->next = nextof[nr]; an->nr = nr;
+	if (fix)
+		hole = 0;
+	an->clustersize = nr == wide ? 2 : 1; an->blocknr = nr == hole ? 0 : nr; an->next = nextof[nr]; an->nr = nr;
 	return true;
 }
+static void SaveAnode(canode_t *an, uint32 nr) { nextof[nr] = an->next; saves++; }
 static error_t getblock(cachedblock_t *b, uint32 nr)
 {
 	memcpy(b->data, disk[nr], SIZEOF_RESBLOCK); b->blocknr = nr; b->mode = check; return e_none;
@@ -179,11 +187,13 @@ static struct
 } ixstats;
 
 static void CountIndex(uint32 blocks, int state);
+#include "gen/DirEntryFits.c"
 #include "gen/NameHash.c"
 #include "gen/CmpAnode.c"
+#include "gen/OfDir.c"
 #include "gen/LoadDirNode.c"
-#include "gen/DirEntryFits.c"
 #include "gen/CheckIndex.c"
+#include "gen/RelinkIndex.c"
 #include "gen/CountIndex.c"
 #include "gen/ShowIndexStats.c"
 
@@ -340,6 +350,111 @@ static bool run(enum mode m)
 	}
 	CheckIndex(5);
 	return true;
+}
+
+/* how often the chain of the directory comes to anode nr, up to a loop */
+static int met(ULONG nr)
+{
+	int n = 0, steps = 0;
+	ULONG a;
+
+	for (a = 5; a && steps < 2 * NBLK; a = nextof[a], steps++)
+		n += a == nr;
+	return n;
+}
+
+static void relink(void)
+{
+	mode = repair;
+	fixes = saves = 0;
+	if (sigsetjmp(fault, 1))
+	{
+		memset(bufof, 0, sizeof bufof);
+		CHECK(0, "RelinkIndex reads outside the block");
+		return;
+	}
+	RelinkIndex(5);
+}
+
+static void test_relink(void)
+{
+	static const ULONG part[2][8] = { { 5, 2, 6, 7, 8, 9 }, { 5, 1, 2, 3, 6, 7, 8, 9 } };
+	static UBYTE before[NBLK][BLKSIZE];
+	int root, i, j, n;
+
+	for (root = 0; root < 2; root++) {
+		n = root ? 8 : 6;
+		(root ? build_root : build_dir)();
+		relink();
+		CHECK(!fixes && !saves, "a whole chain: %d fixes, %d anodes written", fixes, saves);
+		/* the chain ends at each of its blocks */
+		for (i = 0; i < n - 1; i++) {
+			(root ? build_root : build_dir)();
+			nextof[part[root][i]] = 0;
+			run(check);
+			CHECK(reports == 1, "root %d, chain cut at %d: check reports %d", root, i, reports);
+			memcpy(before, disk, sizeof before);
+			relink();
+			CHECK(fixes == 1 && !memcmp(before, disk, sizeof before), "root %d, chain cut at %d: %d fixes", root, i, fixes);
+			for (j = 0; j < n; j++)
+				CHECK(met(part[root][j]) == 1, "root %d, chain cut at %d: anode %d is there %d times", root, i, (int)part[root][j], met(part[root][j]));
+			for (j = i + 1; j < n - 1; j++)
+				CHECK(nextof[part[root][j]] == part[root][j + 1], "root %d, chain cut at %d: anode %d is not in the order of the index", root, i, (int)part[root][j]);
+			run(repair);
+			CHECK(!fixes && ixstats.indexed == 1, "root %d, chain cut at %d: the index is dropped", root, i);
+		}
+	}
+
+	/* the chain leads from leaf 6 into that of another object */
+	build_dir();
+	newblock(12, 0); blk(12)->anodenr = 12; newblock(13, 0); blk(13)->anodenr = 12;
+	nextof[6] = 12; nextof[12] = 13;
+	memcpy(before, disk, sizeof before);
+	relink();
+	CHECK(fixes == 1 && nextof[6] == 12 && nextof[12] == 13 && !nextof[13] && !memcmp(before, disk, sizeof before), "the chain of another object is changed");
+	CHECK(nextof[5] == 7 && nextof[7] == 8 && nextof[8] == 9 && nextof[9] == 2, "the blocks are not behind the first one");
+
+	/* a chain that loops ends the walk */
+	build_dir();
+	nextof[7] = 2;
+	relink();
+	CHECK(fixes == 1 && nextof[5] == 8 && nextof[8] == 9 && nextof[9] == 2, "a chain that loops: the two lost leaves are not there");
+
+	/* what is not a block of this index is not linked: of another directory, with tag 0, of two blocks, twice in the index, the first block itself */
+	for (i = 0; i < 5; i++) {
+		build_dir();
+		nextof[6] = 0;
+		if (i == 0)
+			blk(8)->anodenr = 9;
+		else if (i == 1)
+			blk(8)->not_used = 0;
+		else if (i == 2)
+			wide = 8;
+		else
+			nd(2)->item[3].anodenr = i == 3 ? 8 : 5;
+		relink();
+		CHECK(met(5) == 1 && met(7) == 1 && met(8) == (i > 2) && met(9) == (i < 3), "case %d: leaves 7, 8 and 9 are there %d, %d and %d times", i, met(7), met(8), met(9));
+		wide = 0;
+	}
+
+	/* the anode of a lost leaf is lost, too: it comes from an older copy of its block */
+	build_dir();
+	nextof[6] = 0;
+	hole = 8;
+	relink();
+	CHECK(met(7) == 1 && met(8) == 1 && met(9) == 1, "a lost anode: leaves 7, 8 and 9 are there %d, %d and %d times", met(7), met(8), met(9));
+
+	/* no index, or a first block that is none: nothing is done */
+	for (i = 0; i < 2; i++) {
+		build_dir();
+		nextof[6] = 0;
+		if (i)
+			blk(5)->not_used = 1;
+		else
+			IX_INDEX(blk(5)) = 0;
+		relink();
+		CHECK(!fixes && !saves, "%s: %d anodes written", i ? "a first block with a tag" : "no index", saves);
+	}
 }
 
 /* fills leaf 9 with its last name; the last entry */
@@ -574,12 +689,59 @@ int main(void)
 		"Directories: 10, 1 of more blocks, 0 indexed\n"
 		"Index errors: 1, REPAIR drops these indexes\n"), "summary of an error: %s", out);
 
+	/* a directory that waits for an older copy of a block has others in its chain, or its anode names block 0:
+	 * nothing of those is written, though the index is not valid */
+	for (i = 0; i < 4; i++)
+	{
+		static UBYTE before[NBLK][BLKSIZE];
+
+		build_dir();
+		blk(5)->not_used = 1;
+		if (i == 0)
+			blk(5)->id = 0x5046;
+		else if (i == 1)
+			blk(5)->anodenr = 9;
+		else if (i == 2)
+			blk(7)->anodenr = 9;
+		else
+			rootblock.lastreserved = 4;
+		memcpy(before, disk, sizeof before);
+		run(repair);
+		CHECK(!memcmp(before, disk, sizeof before) && !fixes, "a block that is not of the directory (%d): REPAIR writes", i);
+		rootblock.lastreserved = 1000;
+	}
+
+	test_relink();
+
 	/* epoch */
 	build_dir();
 	blk(2)->datestamp = 10;
 	rextblk.index_epoch = 11;
 	run(check);
-	CHECK(reports == 1, "index before the epoch: check reports %d, want 1", reports);
+	CHECK(reports == 0, "index before the epoch, which waits for its reindex: check reports %d, want 0", reports);
+	blk(2)->entries[0] = 24;		/* it took entries while indexing was off */
+	run(check);
+	CHECK(reports == 0, "such a block with entries: check reports %d, want 0", reports);
+	blk(2)->not_used = 0;			/* and lost one of them after the switch on */
+	blk(2)->datestamp = 12;
+	run(check);
+	CHECK(reports == 0, "it is an ordinary block now: check reports %d, want 0", reports);
+	blk(2)->not_used = IXT_LEAF;
+	run(check);
+	CHECK(reports == 0, "a leaf in its place: check reports %d, want 0", reports);
+	build_dir();
+	IX_INDEX(blk(5)) = 1;			/* it was empty and is gone */
+	nextof[5] = 6;
+	run(check);
+	CHECK(reports == 0, "a freed index block: check reports %d, want 0", reports);
+	run(repair);
+	CHECK(fixes == 1 && !IX_INDEX(blk(5)), "a freed index block: repair drops the pointer to it (%d)", fixes);
+	build_dir();
+	blk(2)->datestamp = 10;
+	run(repair);
+	CHECK(fixes == 1 && !blk(2)->not_used, "index before the epoch: repair drops it (%d)", fixes);
+	build_dir();
+	blk(2)->datestamp = 10;
 	rextblk.index_epoch = 10;
 	run(check);
 	CHECK(reports == 0, "index at the epoch: check reports %d, want 0", reports);
@@ -590,7 +752,7 @@ int main(void)
 	rootblock.datestamp = 20;
 	rext.data = NULL;
 	run(check);
-	CHECK(reports == 1, "no rootblock extension: check reports %d, want 1", reports);
+	CHECK(reports == 0, "no rootblock extension: check reports %d, want 0", reports);
 	rext.data = &rextblk;
 	rootblock.datestamp = 0;
 	(void)de;
