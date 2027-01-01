@@ -6,4 +6,5 @@
 *.json
 *.sqlite
 pfsdoctor*
+pfstrim
 

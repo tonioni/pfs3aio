@@ -13,6 +13,9 @@ pfsdoctor checks and repairs PFS3 volumes. Template:
 DEVICE/A,INFO/S,CHECK/S,REPAIR/S,SEARCH/S,UNFORMAT/S,VERBOSE/S,
 NONINTERACTIVE/S,LOGFILE/K,DIRECTSCSI/S
 
+pfstrim tells an NVMe drive on nvme.device which blocks are free. Template:
+DEVICE/A,TEST/S
+
 Tools:
 setdeldir DEVICE/A,DELDIRSIZE/N: number of deldir blocks
 setfnsize VOLUME/A,FILENAMESIZE/N: maximum file name length

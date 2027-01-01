@@ -9,14 +9,15 @@ OBJS = console.o access.o device.o fullscan.o standardscan.o stats.o
 
 .PHONY: all clean
 
-all: $(OBJS)
-	$(CC) -o pfsdoctor $^ $(CFLAGS) $(LIBS)
+all: $(OBJS) trim.c
+	$(CC) -o pfsdoctor $(OBJS) $(CFLAGS) $(LIBS)
+	$(CC) $(CFLAGS) -DPFSTRIM -I. -o pfstrim console.c standardscan.c access.o device.o fullscan.o stats.o $(LIBS)
 
 $(OBJS): doctor.h pfs3.h ../pfs3disk.h makefile
 console.o: ../versionhistory.doc
 
 clean:
-	$(RM) $(OBJS) pfsdoctor
+	$(RM) $(OBJS) pfsdoctor pfstrim
 
 console.o: console.c
 	$(CC) $(CFLAGS) -I. -c -o $@ console.c

@@ -43,13 +43,17 @@ for t in *_live.c; do
   # (a later @src switches the file the following @funcs are taken from)
   src=
   ok=1
-  for tok in $(grep -oE '@(src|func) [^ ]+' $t | tr ' ' ':'); do
+  for tok in $(grep -oE '@(src|func|macro) [^ ]+' $t | tr ' ' ':'); do
     case $tok in
       @src:*) src=${tok#@src:}; continue ;;
     esac
-    fn=${tok#@func:}
+    fn=${tok#@*:}
     if [ ! -f $SRCROOT/$src ]; then echo "  MISS  $t: no $SRCROOT/$src"; ok=0; break; fi
-    extract $SRCROOT/$src $fn > $OUT/gen/$fn.c
+    case $tok in
+      # @macro: a #define with its continuation lines
+      @macro:*) awk -v m="$fn" '$0 ~ ("^#define " m "[(]") {p=1} p {print; if ($0 !~ /\\[[:space:]]*$/) exit}' $SRCROOT/$src > $OUT/gen/$fn.c ;;
+      *) extract $SRCROOT/$src $fn > $OUT/gen/$fn.c ;;
+    esac
     [ -s $OUT/gen/$fn.c ] || { echo "  MISS  $t: could not extract $fn from $src"; ok=0; break; }
   done
   [ $ok = 1 ] || { fail=$((fail+1)); continue; }
