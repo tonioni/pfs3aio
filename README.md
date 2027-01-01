@@ -77,6 +77,13 @@ https://aminet.net/disk/misc/pfs3aio.readme
 Its version and archive contents have been adapted for these builds. Review
 the uploader details and add release-specific changes before a release.
 
+## rdbrescue
+
+`make rdbrescue` builds `tools/rdbrescue.exe` with MinGW-w64. It runs on a
+Windows PC and takes the RDB of a card that no longer boots back to an earlier
+handler: `docs/rdbrescue.md`. It is not part of `make all-variants` and of the
+archive.
+
 ## Documentation
 
 `docs/pfsdoctor.md` and `docs/setdeldir.md`, `docs/setfnsize.md`,

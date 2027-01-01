@@ -56,7 +56,7 @@ MISSING_DEPS = $(foreach obj,$(C_OBJS),$(if $(wildcard $(obj:.o=.d)),,$(obj)))
 
 -include $(C_OBJS:.o=.d)
 
-.PHONY: all largefile all-variants pfsdoctor tools guides floppy lha archive check clean force-deps
+.PHONY: all largefile all-variants pfsdoctor tools rdbrescue guides floppy lha archive check clean force-deps
 $(MISSING_DEPS): force-deps
 force-deps:
 
@@ -92,6 +92,10 @@ pfsdoctor:
 TOOLS = tools/setdeldir tools/setfnsize tools/setlargefile tools/setindexing tools/pfsformat
 tools:
 	$(MAKE) -C tools CC=$(CC)
+
+# tools/rdbrescue.exe, a Windows tool, with MinGW-w64 (x86_64-w64-mingw32-gcc).
+rdbrescue:
+	$(MAKE) -C tools rdbrescue.exe
 
 # AmigaGuide documentation, generated from docs/*.md with md2guide of the
 # amiga-toolchain image, run in it when md2guide is not installed.

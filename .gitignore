@@ -15,3 +15,4 @@ boot
 /docs/*.guide
 /tools/pfsformat
 /tools/setindexing
+/tools/rdbrescue.exe
