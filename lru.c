@@ -119,12 +119,12 @@ BOOL InitLRU (globaldata *g, UWORD reserved_blksize)
 
 	i = g->dosenvec->de_NumBuffers;
 
-	/* If HDToolbox default of 30, use 150 when Fast RAM is available and
-	 * 70 on Chip-RAM-only machines. At least MIN_BUFFERS are used
-	 * (enforced by ResizeLRU), at most MAX_BUFFERS.
+	/* 30, the default of HDToolBox, stands for 150: with fewer the blocks of a
+	 * large directory push each other out of the cache at every search. At least
+	 * MIN_BUFFERS (ResizeLRU), at most MAX_BUFFERS.
 	 */
 	if (i == 30)
-		i = AvailMem(MEMF_FAST) ? 150 : 70;
+		i = 150;
 	if (i > MAX_BUFFERS)
 		i = MAX_BUFFERS;
 	g->uip = FALSE;

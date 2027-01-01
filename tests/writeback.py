@@ -6,7 +6,7 @@
 Uses disposable images. A snapshot is taken while the writer is still mounted,
 without ACTION_FLUSH or unmount, then reopened to verify the committed data.
 AmiFUSE's AmiFuseTimerDevice is driven through its injectable clock, so a
-five-second deadline takes five simulated seconds, not five packets. The run
+one-second deadline takes one simulated second, not one packet. The run
 fails unless the handler's timer requests really were replied at their
 deadline, so it cannot pass without exercising the deadline.
 """
