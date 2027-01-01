@@ -215,21 +215,22 @@ int main(void)
     Packet(0, FALSE, TRUE);
     for (t = 100000; t <= 6000000; t += 100000)
         Packet(t, t % 1000000 == 0, FALSE);
-    assert(commits == 1 && first_commit <= 5000000);
+    assert(commits == 1 && first_commit <= 1000000);
     puts("  PASS: one-second file reads cannot starve dirty writeback");
 
     Reset();
     Packet(0, FALSE, TRUE);
     for (t = 100000; t <= 16000000; t += 100000)
         Packet(t, TRUE, TRUE);
-    assert(commits == 3 && first_commit == 5000000);
+    assert(commits == 14 && first_commit == 1000000);
     puts("  PASS: continuously busy read/write packets commit successive batches");
 
     Reset();
     Packet(0, FALSE, TRUE);
+    g.timeout = 1; /* a metadata packet, not a write: idle beats the deadline */
     for (t = 100000; t <= 3000000; t += 100000)
         Packet(t, FALSE, FALSE);
-    assert(commits == 1 && first_commit == 2300000);
+    assert(commits == 1 && first_commit == 900000);
     for (; t <= 7000000; t += 100000)
         Packet(t, FALSE, FALSE);
     assert(updates == 1 && !g.timeron && !g.flushtimeron);
@@ -242,21 +243,21 @@ int main(void)
     /* An explicit flush/checkpoint commits early. A subsequent batch may
      * inherit the earlier deadline, but must not extend it.
      */
-    now = 1000000;
+    now = 200000;
     UpdateDisk(&g);
-    Packet(2000000, TRUE, TRUE);
+    Packet(400000, TRUE, TRUE);
     assert(writeback.due == original_deadline);
-    Packet(5000000, TRUE, FALSE);
+    Packet(1000000, TRUE, FALSE);
     assert(commits == 2 && !g.dirty);
     puts("  PASS: early commits and later dirty batches cannot extend a deadline");
 
     Reset();
     fail_updates = 1;
     Packet(0, FALSE, TRUE);
-    for (t = 100000; t <= 5000000; t += 100000)
+    for (t = 100000; t <= 1000000; t += 100000)
         Packet(t, TRUE, FALSE);
     assert(updates == 1 && !commits && g.dirty && g.flushtimeron);
-    for (; t <= 10000000; t += 100000)
+    for (; t <= 2000000; t += 100000)
         Packet(t, TRUE, FALSE);
     assert(updates == 2 && commits == 1 && !g.dirty);
     puts("  PASS: failed deadline commits remain dirty and retry during reads");

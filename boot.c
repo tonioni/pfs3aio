@@ -578,7 +578,7 @@ static BOOL IxIdleSteps(globaldata *g)
 
 /* Service both relative timers at packet boundaries. The activity timeout
  * still controls idle writeback and motor-off, but a dirty volume also gets
- * a five-second deadline that no subsequent DOS packet can postpone. Relative
+ * a one-second deadline that no subsequent DOS packet can postpone. Relative
  * UNIT_VBLANK requests are unaffected by changes to the system clock.
  */
 static void HandleTimer(globaldata *g)
@@ -640,12 +640,12 @@ static void HandleTimer(globaldata *g)
 	/* Preserve failed writes as dirty and retry, but never repeatedly arm a
 	 * deadline while soft protected. Unprotecting resumes scheduling here.
 	 * A deadline left over after an early commit may flush a later batch
-	 * sooner; it can never make that batch wait longer than five seconds.
+	 * sooner; it can never make that batch wait longer than one second.
 	 */
 	if (g->dirty && !g->softprotect && !g->flushtimeron)
 	{
 		g->flushrequest->tr_node.io_Command = TR_ADDREQUEST;
-		g->flushrequest->tr_time.tv_secs = 5;
+		g->flushrequest->tr_time.tv_secs = 1;
 		g->flushrequest->tr_time.tv_micro = 0;
 		SendIO((struct IORequest *)g->flushrequest);
 		g->flushtimeron = TRUE;
