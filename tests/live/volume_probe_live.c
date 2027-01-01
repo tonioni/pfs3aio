@@ -17,6 +17,8 @@
  *  - with de_SectorPerBlock <= 1 there is no retry;
  *  - the probe starts with CalculateBlockSize(g,0,0): a block size left over from
  *    an earlier probe (512) must not be used for the first read or the buffers;
+ *  - no read brings a requester: the search for the rootblock runs with
+ *    NoErrorMsg, what follows with MountErrorMsg (tried again a few times);
  *  - MODE_INDEXING outside a PFS\3 rootblock is rejected, and so is a PFS\3
  *    rootblock without it.
  */
@@ -74,6 +76,7 @@ typedef struct globaldata
 /* ---- mocks ---------------------------------------------------------- */
 static LONG NoErrorMsg(CONST_STRPTR m, APTR a, ULONG d, globaldata *g) { return 0; }
 LONG _NormalErrorMsg(CONST_STRPTR m, APTR a, ULONG d, globaldata *g) { return 1; }
+static LONG MountErrorMsg(CONST_STRPTR m, APTR a, ULONG d, globaldata *g) { return 2; }
 
 static void SetPartitionLimits(globaldata *g) { (void)g; }
 static int ninputev, last_inserted;
@@ -142,11 +145,13 @@ static UBYTE *imgfor(ULONG bs) { return bs == 512 ? img512 : bs == 1024 ? img102
 
 struct rawcall { ULONG bs, blocks, blocknr; };
 static struct rawcall raw[16];
+static int nloud;	/* reads with the requester on */
 static int nraw;
 static ULONG RawRead(UBYTE *buf, ULONG blocks, ULONG blocknr, globaldata *g)
 {
 	UBYTE *img = imgfor(g->blocksize);
 	if (nraw < 16) { raw[nraw].bs = g->blocksize; raw[nraw].blocks = blocks; raw[nraw].blocknr = blocknr; }
+	nloud += g->ErrorMsg == _NormalErrorMsg;
 	nraw++;
 	if (!img || (blocknr + blocks) * g->blocksize > IMGSIZE) return 1;
 	memcpy(buf, img + (size_t)blocknr * g->blocksize, (size_t)blocks * g->blocksize);
@@ -207,7 +212,7 @@ static BOOL probe(ULONG spb, ULONG stale_bs)
 	if (stale_bs)
 		CalculateBlockSize_real(&g, 0, stale_bs);
 	rb = (struct rootblock *)1;
-	ncbs_cfg = ncbs_512 = ncbs_other = nraw = nalloc = nfree_bad = ninputev = ninitdc = ngeom = nextgeom = 0;
+	ncbs_cfg = ncbs_512 = ncbs_other = nloud = nraw = nalloc = nfree_bad = ninputev = ninitdc = ngeom = nextgeom = 0;
 	nlive = 0;
 	pooled = NULL;
 	res = ProbeRootBlock(&rb, &g);
@@ -220,7 +225,7 @@ static void accepted(const char *what, BOOL res, int nlive_expected)
 	check(res != 0 && rb != NULL, "valid disk accepted, rootblock handed out");
 	check(nlive == nlive_expected && nfree_bad == 0, "exactly the returned rootblock buffer is still allocated");
 	check(g.disktype == ID_PFS_DISK, "disktype ID_PFS_DISK");
-	check(g.ErrorMsg == _NormalErrorMsg, "normal error handler restored after the read");
+	check(g.ErrorMsg == MountErrorMsg && !nloud, "no requester, also for the reads that follow");
 	check(ninputev == 0, "no input event");
 	check(ninitdc == 0, "the probe does not touch the data cache");
 }
@@ -233,7 +238,7 @@ static void rejected(const char *what, BOOL res)
 	check(nlive == 0 && nfree_bad == 0, "every buffer freed exactly once");
 	check(g.disktype == ID_NOT_REALLY_DOS, "disktype ID_NOT_REALLY_DOS");
 	check(ninputev == 1 && last_inserted == TRUE, "one 'disk inserted' input event");
-	check(g.ErrorMsg == _NormalErrorMsg, "normal error handler restored");
+	check(g.ErrorMsg == _NormalErrorMsg && !nloud, "no requester, normal error handler restored");
 	check(ninitdc == 0, "the probe does not touch the data cache");
 }
 

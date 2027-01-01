@@ -736,6 +736,9 @@ void InitModules (struct volumedata *volume, BOOL formatting, globaldata *g)
 	else if (g->fnsize >= FNSIZE) g->fnsize = FNSIZE - 1;
 	g->largefile = (rootblock->options & MODE_LARGEFILE) && g->dirextension && LARGE_FILE_SIZE;
 	g->indexing = (rootblock->options & MODE_INDEXING) != 0;
+	/* the disk can have changed elsewhere: no reindex goes on */
+	volume->reindexdir = volume->reindexanchor = volume->reindexnext = 0;
+	IxForget(0, TRUE, g);
 
 	InitAnodes (volume, formatting, g);
 	if (g->harddiskmode && !andata.anblkbitmap)
@@ -747,7 +750,11 @@ void InitModules (struct volumedata *volume, BOOL formatting, globaldata *g)
 		return;
 
 #if VERSION23
-	if (!formatting)
+	if (formatting)
+		return;
+	if (volume->rblkextension && IsRootTorn (g))
+		ErrorMsg (AFS_ERROR_EXTENSION_INVALID, NULL, g);	/* protects the volume */
+	else
 		DoPostponed (volume, g);
 #endif
 }

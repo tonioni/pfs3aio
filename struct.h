@@ -497,6 +497,7 @@ struct diskcache
 	UWORD size;             /* cache capacity in blocks (order of 2) */
 	UWORD mask;             /* size expressed in a bitmask */
 	UWORD roving;           /* round robin roving pointer */
+	BOOL quiet;             /* an error is not told */
 };
 
 struct reftable
@@ -588,8 +589,12 @@ struct globaldata
 										/* -1 if protection failed				*/
 	ULONG protectkey;                   /* key to unprotect                     */
 										/* ~0 als protected wegens error		*/
+	CONST_STRPTR lasterror;             /* last ErrorMsg of that protection     */
+	UWORD mountretries;                 /* retries left to MountErrorMsg        */
 	UWORD timeout;                      /* DosToHandlerInterface timeout value  */
 	BOOL newvolumepending;              /* Pending NewValue(TRUE, g);           */
+	struct MinList heldpackets;         /* packets waiting for that volume      */
+	UWORD holdpasses;                   /* NewVolume tries they have waited     */
 	ULONG idlesignals;                  /* disk change or reset signal of this pass */
 	BOOL dirty;                         /* Global dirty flag                    */
 	BOOL timeron;                       /* change is being timed                */
@@ -751,6 +756,8 @@ struct volumedata
 	UWORD   bytesperblock;              /* blok size (datablocks)               */
 	UWORD   rescluster;                 /* reserved blocks cluster              */
 	BOOL    pendingblocks;              /* a cached block is CBLK_DIRTY_PENDING */
+	ULONG   rootsum[3];                 /* RootSum of the root on the disk, of the last one written (WriteRoot), and of one written with an error but seen there */
+	ULONG   extnr, extsum;              /* block and RootSum of the extension written last (KnowExtension), 0: none yet */
 	ULONG   reindexdir;                 /* directory being reindexed, 0: none   */
 	ULONG   reindexanchor;              /* its shadow index or root block       */
 	ULONG   reindexnext;                /* anode its next step walks on from    */
@@ -1031,10 +1038,11 @@ typedef struct listentry
 	struct FileLock     lock;           /* <4A> contains accesstype, dirblocknr (redundant) */
 	listtype            type;
 	ULONG               anodenr;        /* object anodenr. Always valid. Used by ACTION_SLEEP */
-	ULONG               diranodenr;     /* anodenr of parent. Only valid during SLEEP_MODE. */
+	ULONG               diranodenr;     /* anodenr of parent. Only valid when flushed and during SLEEP_MODE. */
 	union objectinfo    info;           /* refers to dir                                    */
 	ULONG               dirblocknr;     /* set when block flushed and info is set to NULL   */
 	ULONG               dirblockoffset;
+	ULONG               namesum;        /* of the name, set when block flushed (NameSum)    */
 	struct volumedata   *volume;        /* pointer to volume                                */
 	UBYTE               sleepref;       /* ordinary object requiring lookup after sleep */
 } listentry_t;

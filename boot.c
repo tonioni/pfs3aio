@@ -109,6 +109,7 @@
 
 #define RES1(p) (p->dp_Res1)
 #define RES2(p) (p->dp_Res2)
+#define HOLDPASSES 30	/* tries of NewVolume, at most Delay(5) between them: 3 s */
 #define __USE_SYSBASE
 
 #include <exec/types.h>
@@ -192,6 +193,7 @@ CONST struct muExtOwner NOBODY = {0,0,0};
 
 
 /* proto */
+static struct Message *NextPacket(struct MsgPort *, globaldata *);
 static void SetTimer(int, globaldata *);
 static void HandleTimer(globaldata *);
 static BOOL IxIdleSteps(globaldata *);
@@ -378,12 +380,14 @@ void SAVEDS EntryPoint (void)
 #define SysBase g->g_SysBase
 
 	g->newvolumepending = TRUE; // initial new volume mount
+	NewList((struct List *)&g->heldpackets);
 
 	while (1)
 	{
 		if (g->newvolumepending) {
 			signal = dossig;
 		} else {
+			g->holdpasses = 0;
 			signal = Wait(waitmask);
 		}
 		/* packets alone are followed by HandleTimer after each one */
@@ -395,14 +399,14 @@ void SAVEDS EntryPoint (void)
 		{
 			//DebugMsg("DISKCHANGE SIGNAL!!");
 			DB(Trace(1, "boot", "DiskChange\n"));
-			if (AttemptLockDosList(LDF_VOLUMES | LDF_WRITE)) {
-				NewVolume(TRUE, g);     /* %10 set to TRUE */
-				g->newvolumepending = FALSE;
-				UnLockDosList(LDF_VOLUMES | LDF_WRITE);
-			} else {
-				// list was locked, process pending packet(s) without waiting and try again
-				g->newvolumepending = TRUE;
-				Delay(5);
+			NewVolume(TRUE, g);     /* %10 set to TRUE */
+			// list was locked, process pending packet(s) without waiting and try again.
+			// Soon at first: programs do not find the volume by its name until then.
+			if (g->newvolumepending)
+			{
+				Delay(g->holdpasses ? 5 : 1);
+				if (g->holdpasses < HOLDPASSES)
+					g->holdpasses++;
 			}
 		}
 		
@@ -425,7 +429,7 @@ void SAVEDS EntryPoint (void)
 
 		if (signal & dossig)
 		{
-			while ((msg = GetMsg(msgport)))
+			while ((msg = NextPacket(msgport, g)))
 			{
 				g->action = pkt = (struct DosPacket *)msg->mn_Node.ln_Name;
 
@@ -523,6 +527,37 @@ closelibs:
 		CloseLibrary((struct Library *) IntuitionBase);
 
 	FreeMem(g, sizeof(struct globaldata));
+}
+
+/* While the volume waits for a dos list another task holds, or is to be
+ * mounted anew, at most HOLDPASSES tries, packets for it wait: they would fail
+ * for no disk, or go by what was known of the disk before.
+ * Packets that task may send while holding the list are answered at once.
+ */
+static struct Message *NextPacket(struct MsgPort *port, globaldata *g)
+{
+	struct Message *msg;
+
+	while (g->newvolumepending && g->holdpasses < HOLDPASSES)
+	{
+		if (!(msg = GetMsg(port)))
+			return NULL;
+		switch (((struct DosPacket *)msg->mn_Node.ln_Name)->dp_Type)
+		{
+			case ACTION_DISK_INFO:
+			case ACTION_INFO:
+			case ACTION_IS_FILESYSTEM:
+			case ACTION_INHIBIT:
+			case ACTION_FLUSH:
+				return msg;
+			case ACTION_DIE:
+				g->holdpasses = HOLDPASSES;     /* after the held packets */
+		}
+		AddTail((struct List *)&g->heldpackets, (struct Node *)msg);
+	}
+	if ((msg = (struct Message *)RemHead((struct List *)&g->heldpackets)))
+		return msg;
+	return GetMsg(port);
 }
 
 static void SetTimer (int micros, globaldata *g)
@@ -671,7 +706,7 @@ static BOOL FindInLibraryList (CONST_STRPTR name, globaldata *g)
 
 /* ACTION_DIE */
 
-/* Answer a packet that arrives after all volumes have been removed.
+/* Answer a packet that arrives after ACTION_DIE.
  * Only returning locks, file handles and notify requests can succeed.
  */
 static void QuitPacket (struct Message *msg, struct MinList *notifies, globaldata *g)
@@ -700,6 +735,15 @@ static void QuitPacket (struct Message *msg, struct MinList *notifies, globaldat
 			RemoveNotify ((struct NotifyRequest *)g->action->dp_Arg1, notifies, g);
 			break;
 
+		case ACTION_READ:		/* 0 is the end of the file */
+		case ACTION_WRITE:
+		case ACTION_SEEK:
+		case ACTION_SET_FILE_SIZE:
+		case ACTION_READ_LINK:
+			g->action->dp_Res1 = -1;
+			g->action->dp_Res2 = ERROR_DEVICE_NOT_MOUNTED;
+			break;
+
 		default:
 			g->action->dp_Res1 = DOSFALSE;
 			g->action->dp_Res2 = ERROR_DEVICE_NOT_MOUNTED;
@@ -715,6 +759,7 @@ static void Quit (globaldata *g)
   struct notifyobject *no, *next;
   struct volumedata *v;
   struct Message *msg;
+  BOOL listbusy;
 #if UNSAFEQUIT
 	BOOL waited = FALSE;
 #endif
@@ -765,22 +810,10 @@ static void Quit (globaldata *g)
 				waited = TRUE;
 			}
 #endif
-			/* check if packets queued */
+			/* check if packets queued. Also while the volume waits for the dos
+			 * list what comes back counts: the handler waits for all of it */
 			while (g->msgport && (msg = GetMsg(g->msgport)))
-			{
-				if (g->currentvolume)
-				{
-					g->action = (struct DosPacket *)msg->mn_Node.ln_Name;
-					g->action->dp_Res1 = DOSFALSE;
-					g->action->dp_Res2 = ERROR_DEVICE_NOT_MOUNTED;
-					ReturnPacket (g->action, g->msgport, g);
-				}
-				else
-				{
-					/* don't drop returned locks and notify requests */
-					QuitPacket (msg, &notifies, g);
-				}
-			}
+				QuitPacket (msg, &notifies, g);
 			if (!g->currentvolume)
 				break;
 		}
@@ -832,20 +865,23 @@ static void Quit (globaldata *g)
 
 		/* Stay alive until everything that still references this
 		 * handler has been returned: the locks and file handles of
-		 * every volume still in g->volumes (a removed volume is only
-		 * kept there while it has locks), every notify request
-		 * (nr_Handler) and every notify message not yet replied
-		 * (mn_ReplyPort == g->notifyport).
+		 * every volume still in g->volumes (a removed volume is kept
+		 * there while it has locks, or until the dos list is free),
+		 * every notify request (nr_Handler) and every notify message
+		 * not yet replied (mn_ReplyPort == g->notifyport).
 		 */
 		for (;;)
 		{
 			HandleNotifyReplies (g);
+			listbusy = !FreeGoneVolumes (NULL, g);
 			if (IsMinListEmpty(&g->volumes) && IsMinListEmpty(&notifies) &&
 				!g->notifymsgs)
 				break;
 
 			if ((msg = GetMsg (g->msgport)))
 				QuitPacket (msg, &notifies, g);
+			else if (listbusy)
+				Delay (5);
 			else
 				Wait (waitmask);
 		}

@@ -19,6 +19,8 @@ struct cachedblock * GetLRU(BOOL, globaldata * );
 /* a block with a cleared header for a caller that reads all of its data */
 #define AllocLRURead(g) GetLRU(TRUE, (g))
 
+ULONG NameSum(struct direntry *);
+
 void FlushBlock(struct cachedblock * , globaldata * );
 
 void UpdateReference(ULONG , struct cdirblock * , globaldata * );

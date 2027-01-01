@@ -411,6 +411,19 @@ void ResToBeFreed(ULONG blocknr, globaldata *g)
 }
 
 
+/* Tells the names of two objects apart. On a disk that was changed elsewhere a new object can
+ * have the anode of a deleted one (FindEntriesAgain).
+ */
+ULONG NameSum (struct direntry *de)
+{
+  UBYTE *name = &de->startofname;
+  ULONG i, sum = 0;
+
+	for (i = 0; i < de->nlength; i++)
+		sum = sum * 31 + name[i];
+	return sum;
+}
+
 /* Makes a cached block ready for reuse:
 ** - Remove from queue
 ** - (dirblock) Decouple all references to the block
@@ -440,6 +453,8 @@ static void DecoupleBlock (struct cachedblock *block, globaldata *g)
 			{
 				le->le.dirblocknr = block->blocknr;
 				le->le.dirblockoffset = (UBYTE *)le->le.info.file.direntry - (UBYTE *)block;
+				le->le.diranodenr = ((struct cdirblock *)block)->blk.anodenr;
+				le->le.namesum = NameSum (le->le.info.file.direntry);
 #if DELDIR
 				le->le.info.deldir.special = SPECIAL_FLUSHED;  /* flushed reference */
 #else

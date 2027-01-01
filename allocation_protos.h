@@ -14,6 +14,7 @@ void UndoFreeList(globaldata * );
 
 ULONG AllocReservedBlock(globaldata * );
 ULONG AllocReservedBlockSave(globaldata * );
+BOOL IsRootTorn(globaldata * );
 BOOL FreeReservedBlock(ULONG , globaldata * );
 void ApplyReservedToBeFreed(globaldata * );
 void UndoReservedToBeFreed(globaldata * );

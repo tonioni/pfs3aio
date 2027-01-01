@@ -19,6 +19,7 @@ ULONG RawRead(UBYTE * , ULONG , ULONG , globaldata * );
 
 ULONG RawWrite(UBYTE * , ULONG , ULONG , globaldata * );
 
+void FlushDrive(globaldata * );
 void UpdateAndMotorOff(globaldata * );
 
 void UpdateCache (globaldata *g);
