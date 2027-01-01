@@ -190,7 +190,7 @@ static ULONG RenameDisk (UBYTE *newname, globaldata *g)  //%4.5
 	CopyMem(diskname, oldname, DNSIZE);
 	*diskname = strlen(newname);
 	CopyMem(newname, diskname+1, *diskname);
-	ULONG err = RawWrite((UBYTE *)volume->rootblk, 1, ROOTBLOCK, g);   /* %7.2 */
+	ULONG err = WriteRoot(1, g);   /* %7.2 */
 	if (!err) {
 		UpdateAndMotorOff(g);
 		volume->rootblockchangeflag = FALSE;
@@ -591,10 +591,12 @@ static BOOL Awake (SIPTR *error, globaldata *g)
 		}
 
 		memcpy(rootblock, newroot, rootsize);
+		volume->rootsum[0] = volume->rootsum[1] = volume->rootsum[2] = RootSum(rootblock);
 		if (newext)
 		{
 			memcpy(&volume->rblkextension->blk, newext, rootblock->reserved_blksize);
 			volume->rblkextension->blocknr = rootblock->extension;
+			KnowExtension(volume);
 			FreeBufmem(newext, g);
 		}
 		FreeBufmem(newroot, g);

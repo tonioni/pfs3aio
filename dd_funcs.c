@@ -1283,6 +1283,12 @@ static SIPTR dd_WriteProtect(struct DosPacket *pkt, globaldata * g)
 		if (!g->protectkey || g->protectkey == pkt->dp_Arg2 ||
 			 g->protectkey == ~0)
 		{
+			/* behind an error another disk can be in the drive: not over that one */
+			if (g->protectkey == ~0 && g->currentvolume && (!CheckCurrentVolumeBack(g) || g->newvolumepending))
+			{
+				pkt->dp_Res2 = ERROR_DEVICE_NOT_MOUNTED;
+				return DOSFALSE;
+			}
 			g->softprotect = 0;
 			g->protectkey = 0;
 			return DOSTRUE;

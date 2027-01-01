@@ -9,6 +9,8 @@ BOOL _AddListEntry(listentry_t *, globaldata * );
 
 void RemoveListEntry(listentry_t * , globaldata * );
 
+BOOL FreeGoneVolumes(struct volumedata * , globaldata * );
+
 void FreeListEntry(listentry_t * , globaldata * );
 //void FreeListEntry(listentry_t *);
 

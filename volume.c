@@ -246,9 +246,14 @@ static UBYTE debugbuf[120];
 */
 static BOOL SameDisk(struct rootblock *, struct rootblock *);
 static BOOL SameDiskDL(struct rootblock *, struct DeviceList *);
+static BOOL ChangedElsewhere(struct rootblock *, struct volumedata *);
 static void TakeOverLocks(struct FileLock *, globaldata *);
+static void FindEntriesAgain(globaldata *);
 static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g);
-static void DiskRemoveSequence(globaldata *g);
+static BOOL DiskRemoveSequence(globaldata *g);
+static void LoadRBlkExtension(struct volumedata *volume, globaldata *g);
+static LONG MountErrorMsg(CONST_STRPTR melding, APTR arg, ULONG notargets, globaldata *g);
+void FailQueuedPackets(globaldata *g);
 
 /* switch to logical block size bs and resize the data cache; falls back
  * to oldbs if the new data cache cannot be allocated
@@ -274,11 +279,9 @@ void NewVolume (BOOL FORCE, globaldata *g)
 	changed = UpdateChangeCount (g);
 	if (!FORCE && !changed)
 		return;
-	
-	if (!AttemptLockDosList(LDF_VOLUMES | LDF_WRITE))
-		return;
 
 	ENTER("NewVolume");
+	g->newvolumepending = FALSE;
 	/* The data cache can hold dirty user data of the old volume that
 	 * UpdateDisk of DiskRemoveSequence still has to write: only drop the
 	 * clean (possibly stale) slots here.
@@ -290,30 +293,42 @@ void NewVolume (BOOL FORCE, globaldata *g)
 
 	/* newstate <=> there is a PFS disk present */
 	oldstate = g->currentvolume ? TRUE : FALSE;
+	g->mountretries = 3;	/* for the whole mount: a retry reads the rootblock again */
 	newstate = GetCurrentRoot (&rootblock, &newbs, g);
 
 	/* undo error enforced softprotect */
 	if ((g->softprotect == 1) && g->protectkey == ~0)
 		g->softprotect = g->protectkey = 0;
 
-	if (oldstate && !newstate)
-		DiskRemoveSequence (g);
+	/* another disk, none, or ours changed in another machine: remove the
+	 * old volume */
+	if (oldstate && !(newstate && SameDisk (rootblock, g->currentvolume->rootblk) &&
+		!ChangedElsewhere (rootblock, g->currentvolume)) &&
+		!DiskRemoveSequence (g))
+	{
+		/* dos list locked: the old volume stays mounted while another disk
+		 * may be in the drive, so no writes until the retry removes it */
+		if (!g->softprotect)
+		{
+			g->softprotect = 1;
+			g->protectkey = ~0;
+			g->lasterror = NULL;
+		}
+		g->newvolumepending = TRUE;
+	}
 
 	if (newstate)
 	{
-		if (oldstate && SameDisk (rootblock, g->currentvolume->rootblk))
+		/* same disk, or the old volume is still mounted */
+		if (g->currentvolume)
 		{
+			/* changed elsewhere, our changes are dropped by now: mount it anew */
+			if (ChangedElsewhere (rootblock, g->currentvolume))
+				g->newvolumepending = TRUE;
 			FreeBufmem (rootblock, g);  /* @XLVII */
 		}
 		else
 		{
-			if (oldstate)
-				DiskRemoveSequence (g);
-			if (g->currentvolume)
-			{
-				FreeBufmem(rootblock, g);
-				goto done;
-			}
 			/* Only now, with the old volume updated and removed, is it
 			 * safe to (re)initialize the LRU cache for the new volume's
 			 * reserved block size (InitLRU frees all cached blocks when
@@ -331,7 +346,8 @@ void NewVolume (BOOL FORCE, globaldata *g)
 				{
 					g->currentvolume->metadata_error = TRUE;
 					g->dirty = FALSE;
-					DiskRemoveSequence(g);
+					while (!DiskRemoveSequence(g))
+						FailQueuedPackets(g);
 				}
 				else
 					FreeBufmem (rootblock, g);
@@ -340,9 +356,6 @@ void NewVolume (BOOL FORCE, globaldata *g)
 			}
 		}
 	}
-
-done:
-	UnLockDosList(LDF_VOLUMES | LDF_WRITE);
 
 	UpdateAndMotorOff(g);
 	EXIT("NewVolume");
@@ -353,10 +366,10 @@ done:
 **  globaldata->currentvolume not necessarily present
 ** post:
 **  the old currentvolume is updated en als 'removed' currentvolume == 0
-** return waarde = currentdisk back in drive?
+** returns FALSE if the dos list was locked: the volume is still mounted
 ** used by NewVolume and ACTION_INHIBIT
 */
-static void DiskRemoveSequence(globaldata *g)
+static BOOL DiskRemoveSequence(globaldata *g)
 {
   struct volumedata *oldvolume = g->currentvolume;
 
@@ -376,11 +389,22 @@ static void DiskRemoveSequence(globaldata *g)
 		 * cannot be saved. Drop them explicitly (UpdateDisk keeps
 		 * g->dirty set on failure) so the volume can be removed on the
 		 * next change event instead of requesting the volume back
-		 * forever.
+		 * forever. What is open can then have blocks that are not its own
+		 * on the disk: the next mount looks (FindEntriesAgain). The cache
+		 * still has the changes: a volume that stays, as the dos list is
+		 * locked, has to be mounted anew before anything writes them.
 		 */
+		if (g->dirty)
+		{
+			oldvolume->rootsum[0] = oldvolume->rootsum[1] = oldvolume->rootsum[2] = 0;
+			g->newvolumepending = TRUE;
+		}
 		g->dirty = FALSE;
-		return;
+		return TRUE;
 	}
+
+	if (!AttemptLockDosList(LDF_VOLUMES | LDF_WRITE))
+		return FALSE;
 
 	/* disk removed */
 	g->currentvolume = NULL;
@@ -396,6 +420,8 @@ static void DiskRemoveSequence(globaldata *g)
 		DB(Trace(1, "DiskRemoveSequence", "there are locks\n"));
 		oldvolume->devlist->dl_LockList = MKBADDR(&(((listentry_t *)(HeadOf(&oldvolume->fileentries)))->lock));
 		oldvolume->devlist->dl_Task = NULL;
+		/* the date of the disk again (AddVolumeEntry), it is found by it */
+		oldvolume->devlist->dl_VolumeDate.ds_Tick = oldvolume->rootblk->creationtick;
 		FreeUnusedResources(oldvolume, g);
 	}
 	else
@@ -406,6 +432,7 @@ static void DiskRemoveSequence(globaldata *g)
 		MinRemove(oldvolume);
 		FreeVolumeResources(oldvolume, g);
 	}
+	UnLockDosList(LDF_VOLUMES | LDF_WRITE);
 
 #ifdef TRACKDISK
 	if(g->trackdisk)
@@ -422,35 +449,58 @@ static void DiskRemoveSequence(globaldata *g)
 #endif
 
 	EXIT("DiskRemoveSequence");
-	return;
+	return TRUE;
 }
 
 BOOL SafeDiskRemoveSequence(globaldata *g)
 {
 	while (g->currentvolume) {    /* inefficient.. */
-		if (AttemptLockDosList(LDF_VOLUMES | LDF_WRITE)) {
-			if (g->currentvolume->metadata_error)
-				g->inhibit_metadata_error = TRUE;
-			DiskRemoveSequence(g);
-			/* The update attempt can itself latch an error before a later
-			 * iteration removes and possibly frees the volume.
-			 */
-			if (g->currentvolume && g->currentvolume->metadata_error)
-				g->inhibit_metadata_error = TRUE;
-			UnLockDosList(LDF_VOLUMES | LDF_WRITE);
-		} else {
+		if (g->currentvolume->metadata_error)
+			g->inhibit_metadata_error = TRUE;
+		if (!DiskRemoveSequence(g))
 			return FALSE;
-		}
+		/* The update attempt can itself latch an error before a later
+		 * iteration removes and possibly frees the volume.
+		 */
+		if (g->currentvolume && g->currentvolume->metadata_error)
+			g->inhibit_metadata_error = TRUE;
 	}
 	return TRUE;
 }
 
+/* TRUE if the volume entry belongs to another mounted device, as with a disk
+ * and its copy: the handler of that device still uses the entry
+ * pre: dos list locked
+ */
+static BOOL EntryInUse(struct DosList *volume, struct DosList *doslist, globaldata *g)
+{
+	if (volume->dol_Task && volume->dol_Task != g->msgport)
+		for (; doslist; doslist = BADDR(doslist->dol_Next))
+			if (doslist->dol_Type == DLT_DEVICE && doslist->dol_Task == volume->dol_Task)
+				return TRUE;
+	return FALSE;
+}
+
+/* Puts a volume entry at the front of the dos list. DOS refuses a second
+ * volume of the same name and date: the entry then gets another date.
+ * pre: dos list locked
+ */
+static BOOL AddVolumeEntry(struct DeviceList *volume, globaldata *g)
+{
+  int i;
+
+	for (i = 0; i < 10; i++, volume->dl_VolumeDate.ds_Tick++)
+		if (AddDosEntry((struct DosList *)volume))
+			return TRUE;
+	return FALSE;
+}
+
 static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 {
-  struct DosList *doslist;
+  struct DosList *doslist, *known = NULL, *original = NULL;
   struct DosInfo *di;
   struct DeviceList *devlist;
-  BOOL found = FALSE, added = FALSE;
+  BOOL found = FALSE, added = FALSE, hadext, changed;
   UBYTE diskname[DNSIZE];       // or should it be a DSTR??
   SIPTR locklist;
 
@@ -462,17 +512,28 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 	/* -I- Search new disk in volumelist */
 
 	BCPLtoCString(diskname, sizeof(diskname), rootblock->diskname);
+	/* nothing changed yet: the main loop tries again */
+	if (!AttemptLockDosList(LDF_VOLUMES | LDF_WRITE))
+	{
+		FreeBufmem (rootblock, g);
+		g->newvolumepending = TRUE;
+		return TRUE;
+	}
 	di = BADDR(((struct RootNode *)DOSBase->dl_Root)->rn_Info);
-	doslist = BADDR(di->di_DevInfo);
-	
+
+	/* known: this disk was mounted before, original: it is a copy of a mounted one */
 	for (doslist = BADDR(di->di_DevInfo);doslist;doslist = BADDR(doslist->dol_Next))
 	{
 		if (doslist->dol_Type == DLT_VOLUME && SameDiskDL(rootblock, (struct DeviceList *)doslist))
 		{
-			found = TRUE;
-			break;
+			if (EntryInUse(doslist, BADDR(di->di_DevInfo), g))
+				original = original ? original : doslist;
+			else
+				known = known ? known : doslist;
 		}
 	}
+	doslist = known;
+	found = known != NULL;
 
 //  while(!found)
 //  {
@@ -510,9 +571,6 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 			g->rootblock =
 			g->currentvolume->rootblk = rootblock;
 			g->currentvolume->metadata_error = FALSE;
-			/* the disk may have changed elsewhere: no reindex goes on */
-			g->currentvolume->reindexdir = g->currentvolume->reindexanchor = g->currentvolume->reindexnext = 0;
-			IxForget(0, TRUE, g);
 
 			/* take over filelocks
 			** lockentries: takeover, change taskfield
@@ -522,7 +580,11 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 			devlist = (struct DeviceList *)doslist;
 			devlist->dl_LockList = 0;
 			devlist->dl_Task = g->msgport;
-
+			if (original)
+			{
+				RemDosEntry(doslist);
+				added = AddVolumeEntry(devlist, g);
+			}
 		}
 		else
 		{
@@ -547,9 +609,20 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 			devlist->dl_VolumeDate.ds_Tick   = rootblock->creationtick;
 			devlist->dl_LockList    = 0; // no locks open yet
 			devlist->dl_DiskType    = rootblock->disktype;
-			added = AddDosEntry((struct DosList *)devlist);
+			added = AddVolumeEntry(devlist, g);
 		}
+	}
+	if (added && original)
+	{
+		/* DOS takes the first entry of a name: that stays the disk that was
+		 * mounted before its copy */
+		RemDosEntry(original);
+		AddVolumeEntry((struct DeviceList *)original, g);
+	}
+	UnLockDosList(LDF_VOLUMES | LDF_WRITE);
 
+	if(!found)
+	{
 		/* check if things worked out */
 		if(!devlist || !added)      // duplicate disks or out of memory
 		{
@@ -564,12 +637,37 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 		MinAddHead(&g->volumes, g->currentvolume);
 		g->currentvolume->devlist = devlist;
 	}
+	changed = found && ChangedElsewhere (rootblock, g->currentvolume);
+	g->currentvolume->rootsum[0] = g->currentvolume->rootsum[1] = g->currentvolume->rootsum[2] = RootSum (rootblock);
+
+	/* no requester while the volume is read in: until it is answered no
+	 * packet is, and a window opened in the meantime covers it. ErrorMsg
+	 * still protects the volume, one that cannot be used is not a DOS disk */
+	g->ErrorMsg = MountErrorMsg;
+	hadext = rootblock->extension && (rootblock->options & MODE_EXTENSION);
+	LoadRBlkExtension (g->currentvolume, g);
 
 	/* Reconfigure modules to new volume */
 	g->currentvolume->metadata_error = FALSE;
 	InitModules (g->currentvolume, FALSE, g);
+	if (changed && !g->currentvolume->metadata_error)
+		FindEntriesAgain (g);
+	g->ErrorMsg = _NormalErrorMsg;
 	if (g->currentvolume->metadata_error)
 		return FALSE;
+
+	/* an extension that cannot be read: a new one in its place would lose
+	 * the deldir and the name length with the first write. A torn root: the
+	 * first write would go over blocks in use. The volume can be read, names
+	 * at any length, nothing is written until it is repaired
+	 */
+	if (hadext && (!g->currentvolume->rblkextension || IsRootTorn (g)))
+	{
+		g->fnsize = FNSIZE - 1;
+		g->currentvolume->metadata_error = TRUE;
+		CreateInputEvent(TRUE, g);
+		return TRUE;
+	}
 
 	/* create rootblockextension if its not there yet */
 	if (!g->currentvolume->rblkextension &&
@@ -620,10 +718,19 @@ static BOOL DiskInsertSequence(struct rootblock *rootblock, globaldata *g)
 	}
 #endif
 
+	/* a delete that DoPostponed left: the medium can come back writable while
+	 * the volume stays, but new files would get blocks the next mount frees */
+	if (g->diskstate == ID_WRITE_PROTECTED && g->currentvolume->rblkextension &&
+		g->currentvolume->rblkextension->blk.tobedone.operation_id)
+		g->currentvolume->metadata_error = TRUE;
+
 	/* update datestamp and enable */
 	rootblock->options |= MODE_DATESTAMP; 
 	rootblock->datestamp++;
-	g->dirty = TRUE;
+	/* protected, by a read error above, the user or the medium: the date
+	 * cannot be written and would only bring requesters */
+	if (!g->softprotect && g->diskstate != ID_WRITE_PROTECTED)
+		g->dirty = TRUE;
 
 	CreateInputEvent(TRUE, g);
 
@@ -642,6 +749,19 @@ static BOOL SameDisk(struct rootblock *disk1, struct rootblock *disk2)
 			 ddstricmp(disk1->diskname, disk2->diskname);
 
 	return(result);
+}
+
+/* Our disk, but written to in another machine meanwhile, or a copy of it from
+ * another day: its root is not the last one we know there, nor the one we wrote
+ * or tried to write since (WriteRoot)
+ */
+static BOOL ChangedElsewhere(struct rootblock *disk, struct volumedata *volume)
+{
+	ULONG sum = RootSum(disk);
+
+	if (sum == volume->rootsum[1])
+		volume->rootsum[2] = sum;	/* it is there, whatever the drive said, but the one before can come back */
+	return sum != volume->rootsum[0] && sum != volume->rootsum[2];
 }
 
 /* checks is devicelist belongs to rootblock */
@@ -674,9 +794,6 @@ struct volumedata *MakeVolumeData (struct rootblock *rootblock, globaldata *g)
 	volume->rootblockchangeflag = FALSE;
 	volume->metadata_error = FALSE;
 	volume->pendingblocks = FALSE;
-	volume->reindexdir = volume->reindexanchor = volume->reindexnext = 0;
-	memset(volume->ixpending, 0, sizeof(volume->ixpending));
-	memset(volume->ixgivenup, 0, sizeof(volume->ixgivenup));
 	volume->ixgiveupnext = 0;
 
 	/* lijsten initieren */
@@ -718,42 +835,42 @@ struct volumedata *MakeVolumeData (struct rootblock *rootblock, globaldata *g)
 		}
 	}
 
-	/* load rootblock extension (if it is present) */
-	if (rootblock->extension && (rootblock->options & MODE_EXTENSION))
-	{
-		struct crootblockextension *rext;
-
-		rext = AllocBufmemR (sizeof(struct cachedblock) + rootblock->reserved_blksize, g);
-		memset (rext, 0, sizeof(struct cachedblock) + rootblock->reserved_blksize);
-		if (RawRead ((UBYTE *)&rext->blk, volume->rescluster, rootblock->extension, g) != 0)
-		{
-			ErrorMsg (AFS_ERROR_READ_EXTENSION, NULL, g);
-			FreeBufmem (rext, g);
-			rootblock->options ^= MODE_EXTENSION;
-		}
-		else
-		{
-			if (rext->blk.id == EXTENSIONID)
-			{
-				volume->rblkextension = rext;
-				rext->volume = volume;
-				rext->blocknr = rootblock->extension;
-			}
-			else
-			{
-				ErrorMsg (AFS_ERROR_EXTENSION_INVALID, NULL, g);
-				FreeBufmem (rext, g);
-				rootblock->options ^= MODE_EXTENSION;
-			}
-		}
-	}
-	else
-	{
-		volume->rblkextension = NULL;
-	}
-
 	EXIT("MakeVolumeData");
 	return volume;
+}
+
+/* load the rootblock extension (if it is present). A volume that comes back
+ * with locks still has the one from before, the disk can have another.
+ */
+static void LoadRBlkExtension (struct volumedata *volume, globaldata *g)
+{
+	struct rootblock *rootblock = volume->rootblk;
+	struct crootblockextension *rext;
+
+	if (volume->rblkextension)
+		FreeBufmem (volume->rblkextension, g);
+	volume->rblkextension = NULL;
+	volume->extnr = 0;
+
+	if (!rootblock->extension || !(rootblock->options & MODE_EXTENSION))
+		return;
+
+	rext = AllocBufmemR (sizeof(struct cachedblock) + rootblock->reserved_blksize, g);
+	memset (rext, 0, sizeof(struct cachedblock) + rootblock->reserved_blksize);
+	if (RawRead ((UBYTE *)&rext->blk, volume->rescluster, rootblock->extension, g) != 0)
+		ErrorMsg (AFS_ERROR_READ_EXTENSION, NULL, g);
+	else if (rext->blk.id != EXTENSIONID)
+		ErrorMsg (AFS_ERROR_EXTENSION_INVALID, NULL, g);
+	else
+	{
+		rext->volume = volume;
+		rext->blocknr = rootblock->extension;
+		volume->rblkextension = rext;
+		KnowExtension (volume);
+		return;
+	}
+	FreeBufmem (rext, g);
+	rootblock->options ^= MODE_EXTENSION;
 }
 
 /* fill in my process at the task fields of the locks */
@@ -764,6 +881,74 @@ static void TakeOverLocks (struct FileLock *locklist, globaldata *g)
 		locklist->fl_Task = g->msgport;
 		locklist = (struct FileLock *)BADDR(locklist->fl_Link);
 	}
+}
+
+/* The disk was written to elsewhere while these locks and files were open: their
+ * entries can be in another place by now, and their blocks another file's. Finds
+ * each entry again, by its anode. One that is gone, or has another name (the anode
+ * can be a new object's by now), or a file that has other blocks, gives an error
+ * from now on: UpdateLE cannot load block ~0
+ */
+static void FindEntriesAgain (globaldata *g)
+{
+  listentry_t *le;
+  fileentry_t *fe;
+  struct anodechainnode *node;
+  struct canode anode;
+  union objectinfo info;
+  SIPTR error;
+  BOOL found, protect = g->softprotect != 0;
+
+	/* Where they were is not known any more, nor where a listing was. First for all: a block
+	 * that is loaded for one of them would take back all that were in one of its number (UpdateReference)
+	 */
+	for (le = HeadOf (&g->currentvolume->fileentries); le->next; le = le->next)
+	{
+		if (le->dirblocknr)
+			le->dirblocknr = ~0;
+		if (le->type.flags.dir && ((lockentry_t *)le)->nextdirblocknr)
+			((lockentry_t *)le)->nextdirblocknr = ~0;
+	}
+
+	for (le = HeadOf (&g->currentvolume->fileentries); le->next; le = le->next)
+	{
+		fe = IsFileEntry (le) ? (fileentry_t *)le : NULL;
+		node = fe && fe->anodechain ? &fe->anodechain->head : NULL;
+		for (found = TRUE; found && node; node = node->next)
+			found = GetAnode (&anode, node->an.nr, g) &&
+				!memcmp (&anode, &node->an, sizeof (anode)) &&
+				/* a deleted file keeps its anodes when others get its blocks */
+				!(IsDelFile (le->info) && BlockTaken (&anode, g));
+
+		/* 0: the volume, .DELDIR or a file in it */
+		if (found && le->dirblocknr)
+		{
+			found = FetchObject (le->diranodenr, le->anodenr, &info, &error, g) &&
+				(le->type.flags.dir ? IsRealDir (info) : IsFile (info)) &&
+				NameSum (info.file.direntry) == le->namesum;
+			if (found)
+			{
+				le->info = info;
+				le->dirblocknr = le->dirblockoffset = 0;
+			}
+		}
+		if (!found)
+		{
+			/* a new file can have its anode by now, and would get its chain */
+			le->anodenr = 0;
+			le->dirblocknr = ~0;
+			if (fe && fe->anodechain)
+			{
+				DetachAnodeChain (fe->anodechain, g);
+				fe->anodechain = NULL;
+			}
+		}
+		UNLOCKALL ();
+	}
+
+	/* what is not found is no error of the volume */
+	if (!protect)
+		g->softprotect = g->protectkey = 0;
 }
 
 /* free all resources (memory) taken by volume accept doslist
@@ -997,7 +1182,13 @@ LONG ErrorMsg(CONST_STRPTR msg, APTR arg, globaldata *g)
 	b = stpcpy(b, ":\n");
 	b = stpcpy(b, msg);
 
-	rv = (g->ErrorMsg)(charbuffer,arg,1,g);
+	/* the volume is already protected by this error: a scan over damaged
+	 * blocks would repeat it once per block */
+	if (g->softprotect && g->protectkey == ~0 && g->lasterror == msg)
+		rv = 0;
+	else
+		rv = (g->ErrorMsg)(charbuffer,arg,1,g);
+	g->lasterror = msg;
 	if (!g->softprotect) {
 		g->softprotect = 1;
 		g->protectkey = ~0;
@@ -1040,9 +1231,18 @@ LONG _NormalErrorMsg(CONST_STRPTR melding, APTR arg, ULONG notargets, globaldata
 
 
 /* Don't show up a error requester. Used by GetCurrentRoot */
-static LONG NoErrorMsg(CONST_STRPTR melding, APTR arg, ULONG dummy, globaldata *g)
+LONG NoErrorMsg(CONST_STRPTR melding, APTR arg, ULONG dummy, globaldata *g)
 {
 	return 0;
+}
+
+/* Nobody is asked while a volume mounts: a failed read is tried again a few times */
+static LONG MountErrorMsg(CONST_STRPTR melding, APTR arg, ULONG notargets, globaldata *g)
+{
+	if (notargets != 2 || !g->mountretries)
+		return 0;
+	g->mountretries--;
+	return 1;
 }
 
 /***********************************************************************/
@@ -1237,7 +1437,7 @@ static BOOL ProbeRootBlock(struct rootblock **rootblock, globaldata *g)
 		CalculateBlockSize(g, 1, 0);
 	}
 
-	g->ErrorMsg = _NormalErrorMsg;
+	g->ErrorMsg = MountErrorMsg;
 	g->disktype = ID_PFS_DISK;
 
 	/* check size and read all rootblock blocks */
@@ -1360,11 +1560,12 @@ end_error:
 
 /* Probe the disk that is in the drive without side effects on the
  * current volume: the probes run with error requesters disabled, and
- * the resulting error-enforced softprotect, the error handler and the
- * block size (which the probe may have lowered to 512) are restored
- * afterwards. A previous volume may still be dirty and must be flushed
- * with its own geometry. If newbs is given, it receives the block size
- * of the disk that was found (valid if TRUE is returned).
+ * the resulting error-enforced softprotect with its last message, the
+ * error handler and the block size (which the probe may have lowered
+ * to 512) are restored afterwards. A previous volume may still be dirty
+ * and must be flushed with its own geometry. If newbs is given, it
+ * receives the block size of the disk that was found (valid if TRUE is
+ * returned).
  */
 static BOOL GetCurrentRoot(struct rootblock **rootblock, ULONG *newbs, globaldata *g)
 {
@@ -1372,6 +1573,8 @@ static BOOL GetCurrentRoot(struct rootblock **rootblock, ULONG *newbs, globaldat
   ULONG bs = g->blocksize;
   ULONG protectkey = g->protectkey;
   BYTE softprotect = g->softprotect;
+  CONST_STRPTR lasterror = g->lasterror;
+  LONG (*errormsg)(CONST_STRPTR, APTR, ULONG, struct globaldata *) = g->ErrorMsg;
 
 	ok = ProbeRootBlock(rootblock, g);
 	if (newbs)
@@ -1379,7 +1582,8 @@ static BOOL GetCurrentRoot(struct rootblock **rootblock, ULONG *newbs, globaldat
 	CalculateBlockSize(g, 0, bs);
 	g->softprotect = softprotect;
 	g->protectkey = protectkey;
-	g->ErrorMsg = _NormalErrorMsg;
+	g->lasterror = lasterror;
+	g->ErrorMsg = errormsg;
 	return ok;
 }
 
@@ -1638,14 +1842,89 @@ void RequestCurrentVolumeBack(globaldata *g)
 		ErrorReport(ABORT_BUSY, REPORT_VOLUME, (IPTR)MKBADDR(volume->devlist), NULL);
 }   
 
+/* Our disk was not found. Is it there, but for blocks of its root? When a write of
+ * them fails, a drive may not read them until they are written again. That of another
+ * disk can be like that, too: the extension tells whose it is
+ */
+static BOOL OnlyRootLost (struct volumedata *volume, globaldata *g)
+{
+  struct rootblock *rbl;
+  BOOL ours = FALSE;
+
+	if (!(rbl = AllocBufmem (BLOCKSIZE, g)))
+		return FALSE;
+	g->dc.quiet = TRUE;
+	g->disktype = RawRead ((UBYTE *)rbl, 1, BOOTBLOCK1, g) ? ID_UNREADABLE_DISK : ID_NOT_REALLY_DOS;
+	if (g->disktype == ID_NOT_REALLY_DOS && IsRBBlock ((UBYTE *)rbl))
+	{
+		if (!RawRead ((UBYTE *)rbl, 1, ROOTBLOCK, g))
+			ours = !ChangedElsewhere (rbl, volume);
+		else if (volume->extnr && !RawRead ((UBYTE *)rbl, 1, volume->extnr, g))
+			ours = RootSum (rbl) == volume->extsum;
+		else
+			g->disktype = ID_UNREADABLE_DISK;
+	}
+	g->dc.quiet = FALSE;
+	FreeBufmem (rbl, g);
+	return ours;
+}
+
 BOOL CheckCurrentVolumeBack (globaldata *g)
 {
-  BOOL ready;
+  BOOL ready, pending = g->newvolumepending;
   struct rootblock *rootblock;
   struct volumedata *volume = g->currentvolume;
+  struct DriveGeometry geom = *g->geom;
+  ULONG *env = (ULONG *)g->dosenvec + 1, envgeom[10], diskstate = g->diskstate, changecount = g->changecount;
+  UBYTE tdmode = g->tdmode;
 
+	/* one that is being formatted is in no dos list yet and has no root to look for:
+	 * it is there as long as no disk was taken out or put in */
+	if (volume && !volume->devlist && !UpdateChangeCount(g))
+		return TRUE;
+	memcpy (envgeom, env, sizeof(envgeom));
+	g->newvolumepending = FALSE;	/* else nothing is read (RawReadWrite_TD) */
 	/* without a current volume (first mount) any readable disk will do */
-	ready = GetCurrentRoot(&rootblock, NULL, g) && (!volume || SameDisk(volume->rootblk, rootblock));
+	ready = GetCurrentRoot(&rootblock, NULL, g) && (!volume || SameDisk(volume->rootblk, rootblock) ||
+		!ChangedElsewhere(rootblock, volume));		/* a new name is not on the disk yet (RenameDisk) */
+	/* our volume stays mounted: with the state of a disk that cannot be read, or of
+	 * another one, it would refuse every write from now on (CheckVolume), with the
+	 * geometry and access mode of that one it would read and write another place,
+	 * with its change count nobody would see that it is there (UpdateCurrentDisk)
+	 */
+	if (!ready && volume)
+	{
+		g->changecount = changecount;
+		memcpy (env, envgeom, sizeof(envgeom));
+		*g->geom = geom;
+		SetPartitionLimits (g);
+		g->tdmode = tdmode;
+		ready = !rootblock && OnlyRootLost (volume, g);	/* one whose root was read is another disk */
+		if (!ready)
+			g->diskstate = diskstate;
+		else if (g->diskstate == ID_VALIDATING)	/* that is only the lost root */
+			g->diskstate = ID_VALIDATED;
+	}
+	/* our changes would go over what the other machine wrote, also those on
+	 * their way to the disk (a write that is tried again). The main
+	 * loop mounts it anew: until then nothing we know of it counts
+	 */
+	if (rootblock && ready && volume && ChangedElsewhere (rootblock, volume))
+	{
+		g->newvolumepending = TRUE;
+		volume->metadata_error = TRUE;
+		if (!g->softprotect)	/* a lock of the user stays */
+		{
+			g->softprotect = 1;
+			g->protectkey = ~0;
+			g->lasterror = NULL;
+		}
+	}
+	/* another disk: the main loop mounts it. Without one that can be read nothing changes */
+	else if (!volume || (!ready && g->disktype == ID_UNREADABLE_DISK))
+		g->newvolumepending = pending;
+	else
+		g->newvolumepending = !ready;
 	if (rootblock)
 		FreeBufmem (rootblock, g);
 	return ready;

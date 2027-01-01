@@ -192,7 +192,7 @@ BOOL UpdateDisk (globaldata *g)
 
 	if (volume && volume->metadata_error)
 	{
-		if (!g->updatefailshown)
+		if (g->dirty && !g->updatefailshown)
 		{
 			ErrorMsg(AFS_ERROR_UPDATE_FAIL, NULL, g);
 			g->updatefailshown = TRUE;
@@ -276,6 +276,8 @@ BOOL UpdateDisk (globaldata *g)
 			rext->blk.datestamp = volume->rootblk->datestamp;
 
 			updateok &= UpdateDirtyBlock ((struct cachedblock *)rext, g);
+			if (updateok)
+				KnowExtension(volume);
 		}
 #endif
 
@@ -295,7 +297,6 @@ BOOL UpdateDisk (globaldata *g)
 		if (updateok)
 		{
 			CommitFreeList(g);
-			volume->rootblk->datestamp++;
 			volume->rootblockchangeflag = FALSE;
 			UpdateAndMotorOff(g);
 			success = TRUE;
@@ -733,16 +734,52 @@ static BOOL UpdateDirtyBlock (struct cachedblock *blk, globaldata *g)
 	return TRUE;
 }
 
+/* tells one rootblock from another */
+ULONG RootSum (struct rootblock *root)
+{
+	ULONG *p = (ULONG *)root, *end = (ULONG *)(root + 1), sum = 0;
+
+	while (p < end)
+		sum = (sum << 1 | sum >> 31) + *p++;
+	return sum;
+}
+
+/* The disk has this extension now: it tells which disk it is when the root cannot
+ * be read (OnlyRootLost)
+ */
+void KnowExtension (struct volumedata *volume)
+{
+	volume->extnr = volume->rblkextension->blocknr;
+	volume->extsum = RootSum((struct rootblock *)&volume->rblkextension->blk);
+}
+
+/* Writes the first blocks of the root cluster. The disk has this root then, or
+ * when that failed perhaps still the one before: with any other it was written
+ * to in another machine (ChangedElsewhere).
+ */
+ULONG WriteRoot (ULONG blocks, globaldata *g)
+{
+	struct volumedata *volume = g->currentvolume;
+	ULONG error;
+
+	volume->rootsum[1] = RootSum(volume->rootblk);
+	error = RawWrite((UBYTE *)volume->rootblk, blocks, ROOTBLOCK, g);
+	if (!error)
+		volume->rootsum[0] = volume->rootsum[2] = volume->rootsum[1];
+	volume->rootblk->datestamp++;	/* no two roots with the same date */
+	return error;
+}
+
 /* Writes the root cluster, the commit point. It carries the frees of the old
  * reserved locations it stops referencing; a failed write takes them back.
  */
 static BOOL CommitRoot (globaldata *g)
 {
-	struct volumedata *volume = g->currentvolume;
+	/* a drive with a cache may store the root before the blocks it names */
+	FlushDrive(g);
 
 	ApplyReservedToBeFreed(g);
-	if (RawWrite((UBYTE *)volume->rootblk,
-		volume->rootblk->rblkcluster, ROOTBLOCK, g))
+	if (WriteRoot(g->currentvolume->rootblk->rblkcluster, g))
 	{
 		UndoReservedToBeFreed(g);
 		return FALSE;
