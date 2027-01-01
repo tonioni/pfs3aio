@@ -32,5 +32,12 @@ fullformat.o: fullformat.c makefile ../pfsdoctor/doctor.h ../pfsdoctor/pfs3.h ..
 pfsdoctor-device.o: ../pfsdoctor/device.c makefile ../pfsdoctor/doctor.h ../pfsdoctor/pfs3.h ../pfs3disk.h
 	$(CC) $(CFLAGS) -I../pfsdoctor -c -o $@ $<
 
+# the Windows tool rdbrescue, with MinGW-w64; not part of all
+WINCC = x86_64-w64-mingw32-gcc
+
+rdbrescue.exe: rdbrescue.c rdbblk.c makefile
+	$(WINCC) -Os -s -static -Wall -o $@ rdbrescue.c
+
 clean:
+	$(RM) rdbrescue.exe
 	$(RM) $(TOOLS) $(TOOLS:=.o) pfsformat $(PFSFORMAT_OBJS)
