@@ -41,6 +41,8 @@ AmigaGuide documentation, the Aminet readme, license, revision history and
   a mounted volume (`tools/`).
 - `pfsformat`: formats a partition with a reserved area of a chosen size
   (`tools/`).
+- `pfsupdate`: writes the handler into the RDB of a drive that already uses
+  PFS3 (`tools/`).
 
 Large-file support is
 opt-in: choose the large-file handler explicitly; the normal handler does
@@ -80,7 +82,7 @@ the uploader details and add release-specific changes before a release.
 ## Documentation
 
 `docs/pfsdoctor.md` and `docs/setdeldir.md`, `docs/setfnsize.md`,
-`docs/setlargefile.md`, `docs/setindexing.md` and `docs/pfsformat.md` describe
+`docs/setlargefile.md`, `docs/setindexing.md`, `docs/pfsformat.md` and `docs/pfsupdate.md` describe
 pfsdoctor and the tools.
 `make guides` turns them into the `.guide` files next to them with
 `md2guide` of the amiga-toolchain image

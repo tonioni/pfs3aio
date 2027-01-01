@@ -9,6 +9,7 @@ pfs3aio*
 boot
 /dist/
 /build/
+/tools/pfsupdate
 /tools/setdeldir
 /tools/setfnsize
 /tools/setlargefile

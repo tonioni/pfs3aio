@@ -3,9 +3,10 @@ CC=/opt/amiga/bin/m68k-amigaos-gcc
 
 LIBS=-lamiga -lgcc -lnix13 -lnix -s
 
-CFLAGS=-Os -fbbb=+ -m68000 -noixemul -fomit-frame-pointer -mregparm=3 -msmall-code -s
+# -fno-strict-aliasing: pfsupdate reads the RDB blocks as longs and as structures
+CFLAGS=-Os -fbbb=+ -m68000 -noixemul -fomit-frame-pointer -mregparm=3 -fno-strict-aliasing -msmall-code -s
 
-TOOLS = setdeldir setfnsize setlargefile setindexing
+TOOLS = setdeldir setfnsize setlargefile setindexing pfsupdate
 
 # pfsformat writes the partition for a full format through pfsdoctor's device layer
 PFSFORMAT_OBJS = pfsformat.o fullformat.o pfsdoctor-device.o
@@ -22,6 +23,7 @@ $(TOOLS): %: %.o
 
 $(TOOLS:=.o) pfsformat.o: ../pfs3packets.h
 setdeldir.o: ../blocks.h
+pfsupdate.o: rdbblk.c
 pfsformat.o: ../pfs3disk.h
 
 pfsformat: $(PFSFORMAT_OBJS)

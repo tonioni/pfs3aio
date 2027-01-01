@@ -171,6 +171,11 @@ void ReturnPacket(struct DosPacket *, struct MsgPort *, globaldata *);
 static void Quit(globaldata *);
 
 /* vars */
+#if LARGE_FILE_SIZE
+#define EDITION " PFS3AIO-LARGEFILE-VERSION ("	/* pfsupdate looks for it */
+#else
+#define EDITION " PFS3AIO-VERSION ("
+#endif
 #ifdef BETAVERSION
 CONST UBYTE version[] = "$VER: PFS-III " REVISION " BETA (" REVDATE ") "
 	"written by Michiel Pelt and copyright (c) 1994-2012 Peltin BV";
@@ -179,7 +184,7 @@ CONST UBYTE version[] = "$VER: PFS-III " REVISION " BETA (" REVDATE ") "
 CONST UBYTE version[] = "$VER: " "Professional-File-System-III " REVISION " MULTIUSER-VERSION (" REVDATE ") "
 	 "written by Michiel Pelt and copyright (c) 1994-2012 Peltin BV";
 #else
-CONST UBYTE version[] = "$VER: " "Professional-File-System-III " REVISION " PFS3AIO-VERSION (" REVDATE ") "
+CONST UBYTE version[] = "$VER: " "Professional-File-System-III " REVISION EDITION REVDATE ") "
 	 "written by Michiel Pelt and copyright (c) 1994-2012 Peltin BV";
 #endif
 #endif
