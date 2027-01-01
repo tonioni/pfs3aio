@@ -27,6 +27,8 @@ def read_hunk(path):
         raise ValueError(f"{path}: expected one hunk, no resident library names")
     if words[6] != HUNK_CODE or words[5] != words[7]:
         raise ValueError(f"{path}: expected fully initialized CODE allocation")
+    if words[5] % 2:
+        raise ValueError(f"{path}: odd number of longs, brcm-sdhc 1.5 (Emu68 1.0) hangs on it")
     end = 8 + words[7]
     if end >= len(words):
         raise ValueError(f"{path}: truncated CODE hunk")
@@ -82,6 +84,8 @@ def main():
         _, code, custom_relocs, custom_groups = read_hunk(args.custom)
         if custom_relocs or custom_groups:
             raise ValueError(f"{args.custom}: custom executable has relocations")
+        if code.endswith(bytes(4)):  # the .balign 8 of custom.S; the payload ends with HUNK_END
+            code = code[:-4]
         if not code.endswith(data) or len(code) <= len(data):
             raise ValueError(f"{args.custom}: normal executable not embedded verbatim")
         print(f"{args.custom}: one CODE hunk, no relocations, payload matches")

@@ -20,5 +20,7 @@ SECTIONS
     *(.data .data.*)
     *(.bss .bss.*)
     *(COMMON)
+    /* an even number of longs: brcm-sdhc 1.5 (Emu68 1.0) hangs on an odd one */
+    . = ALIGN(8);
   }
 }

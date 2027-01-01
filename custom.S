@@ -43,3 +43,4 @@ relocated:
 	.balign 4
 DriverStart:
 	.incbin DRIVER_BINARY
+	.balign 8		/* even longs as data, not as linker padding */
