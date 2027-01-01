@@ -307,6 +307,9 @@ static error_t mainStandardScan(uint32 flags)
 
 	volume.status(0, "finishing up", 2);
 	volume.progress(0, 1);
+#ifdef PFSTRIM
+	TrimFree();
+#endif
 	exitStandardScan(e_none);
 	volume.progress(0, 1);
 	return e_none;
@@ -3878,3 +3881,6 @@ static BOOL bg_IsItemUsed(bitmap_t *bm, uint32 nr)
 		return TRUE;
 }
 
+#ifdef PFSTRIM
+#include "trim.c"
+#endif

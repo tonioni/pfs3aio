@@ -513,6 +513,20 @@ void *pfsmalloc(size_t);
 void *pfscalloc(size_t, size_t);
 void pfsfree(void*);
 
+#ifdef PFSTRIM
+/* trim.c: what pfstrim did, for its last line */
+extern struct trimstate
+{
+	bool test;				/* TEST: list the ranges, send nothing */
+	bool done;				/* every free block is trimmed or listed */
+	const char *refused;	/* why nothing is trimmed */
+	BYTE error;				/* error of the drive */
+	ULONG blocks, ranges;	/* trimmed or listed */
+} trim;
+BOOL TrimDevice(void);
+void TrimFree(void);
+#endif
+
 #if defined(__SASC)
 void __regargs __chkabort(void);
 #endif

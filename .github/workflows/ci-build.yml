@@ -79,7 +79,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: pfs3aio-pfsdoctor
-          path: pfsdoctor/pfsdoctor
+          path: |
+            pfsdoctor/pfsdoctor
+            pfsdoctor/pfstrim
           if-no-files-found: error
 
   tools:
@@ -226,7 +228,7 @@ jobs:
         run: |
           chmod +x \
             pfs3aio pfs3aio-custom pfs3aio-largefile pfs3aio-largefile-custom \
-            pfsdoctor/pfsdoctor \
+            pfsdoctor/pfsdoctor pfsdoctor/pfstrim \
             tools/setdeldir tools/setfnsize tools/setlargefile tools/setindexing tools/pfsformat
 
       - name: Build distribution

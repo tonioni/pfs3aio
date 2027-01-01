@@ -83,7 +83,8 @@ all-variants:
 	$(MAKE) pfsdoctor
 	$(MAKE) tools
 
-# The disk check and repair tool, pfsdoctor/pfsdoctor.
+# The disk check and repair tool, pfsdoctor/pfsdoctor, and pfsdoctor/pfstrim,
+# which checks as it does and then trims the free blocks.
 pfsdoctor:
 	$(MAKE) -C pfsdoctor CC=$(CC)
 
@@ -95,7 +96,7 @@ tools:
 
 # AmigaGuide documentation, generated from docs/*.md with md2guide of the
 # amiga-toolchain image, run in it when md2guide is not installed.
-GUIDES = docs/pfsdoctor.guide docs/setdeldir.guide docs/setfnsize.guide docs/setlargefile.guide docs/setindexing.guide docs/pfsformat.guide
+GUIDES = docs/pfsdoctor.guide docs/pfstrim.guide docs/setdeldir.guide docs/setfnsize.guide docs/setlargefile.guide docs/setindexing.guide docs/pfsformat.guide
 GUIDE_VERSION ?= 20.0
 TOOLCHAIN_IMAGE ?= ghcr.io/pulchart/amiga-toolchain:latest
 MD2GUIDE ?= $(if $(shell command -v md2guide 2>/dev/null),md2guide,podman run --rm --security-opt label=disable \
@@ -108,7 +109,7 @@ $(GUIDES): docs/%.guide: docs/%.md
 $(OBJS): makefile
 
 # 880K AmigaDOS floppy holding the handlers.
-FLOPPY_FILES = pfs3aio pfs3aio-custom pfs3aio-largefile pfs3aio-largefile-custom pfsdoctor/pfsdoctor $(TOOLS) $(GUIDES) LICENSE versionhistory.doc
+FLOPPY_FILES = pfs3aio pfs3aio-custom pfs3aio-largefile pfs3aio-largefile-custom pfsdoctor/pfsdoctor pfsdoctor/pfstrim $(TOOLS) $(GUIDES) LICENSE versionhistory.doc
 floppy: all-variants $(GUIDES)
 	$(PYTHON) tools/mkadf.py pfs3aio.adf PFS3AIO $(FLOPPY_FILES)
 
@@ -135,7 +136,7 @@ archive: dist.readme.in $(GUIDES)
 	package="pfs3aio_$$version"; \
 	mkdir "$$stage/$$package"; \
 	cp -p pfs3aio pfs3aio-custom pfs3aio-largefile pfs3aio-largefile-custom \
-	  pfsdoctor/pfsdoctor $(TOOLS) $(GUIDES) LICENSE versionhistory.doc "$$stage/$$package/"; \
+	  pfsdoctor/pfsdoctor pfsdoctor/pfstrim $(TOOLS) $(GUIDES) LICENSE versionhistory.doc "$$stage/$$package/"; \
 	sed "s/@VERSION@/$$version/g" dist.readme.in > "$$stage/$$package.readme"; \
 	cp "$$stage/$$package.readme" "$$stage/$$package/pfs3aio.readme"; \
 	{ printf 'pfs3aio build %s\n' "$$version"; \
@@ -144,6 +145,7 @@ archive: dist.readme.in $(GUIDES)
 	  printf 'pfs3aio[-custom]: LARGE_FILE_SIZE=0\n'; \
 	  printf 'pfs3aio-largefile[-custom]: LARGE_FILE_SIZE=1\n'; \
 	  printf 'pfsdoctor: disk check and repair tool\n'; \
+	  printf 'pfstrim: TRIM of the free blocks on nvme.device\n'; \
 	  printf 'setdeldir, setfnsize, setlargefile, setindexing: volume setting tools\n'; \
 	  printf 'pfsformat: format with a reserved area of a chosen size\n'; \
 	} > "$$stage/$$package/Build.txt"; \

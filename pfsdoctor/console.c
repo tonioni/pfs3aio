@@ -16,7 +16,11 @@
 #include "doctor.h"
 #include "../versionhistory.doc"
 
+#ifdef PFSTRIM
+const char version[] = "$VER: pfstrim " REVISION;
+#else
 const char version[] = "$VER: pfsdoctor " REVISION;
+#endif
 
 enum mode mode = repair;	/* check, repair, unformat or search */
 
@@ -78,6 +82,13 @@ void guiProgress(int level, long progress)
 
 int guiAskUser(char *message, char *okstr, char *cancelstr)
 {
+#ifdef PFSTRIM
+	/* pfstrim only checks. The check gives a choice only when it finds no
+	 * rootblock: not PFS3 perhaps, so no advice to run REPAIR */
+	if (cancelstr)
+		trim.refused = "no PFS3 rootblock on this partition";
+	return 0;
+#endif
 	clearProgress();
 	char ch = 0;
 	for (;;) {
@@ -312,6 +323,12 @@ static void CloseVolume(void)
 	volume.port = NULL;
 }
 
+#ifdef PFSTRIM
+#define TEMPLATE "DEVICE/A,TEST/S"
+#define ARGS_DEVICE 0
+#define ARGS_TEST 1
+#define ARGS_SIZE 2
+#else
 #define TEMPLATE "DEVICE/A,INFO/S,CHECK/S,REPAIR/S,SEARCH/S,UNFORMAT/S,VERBOSE/S,NONINTERACTIVE/S,LOGFILE/K,DIRECTSCSI/S"
 
 #define ARGS_DEVICE 0
@@ -325,6 +342,7 @@ static void CloseVolume(void)
 #define ARGS_LOGFILE 8
 #define ARGS_DIRECTSCSI 9
 #define ARGS_SIZE 10
+#endif
 
 
 #if 0
@@ -366,6 +384,68 @@ static ULONG CalcNumReserved (ULONG total, ULONG resblocksize, ULONG sectorsize)
 }
 #endif
 
+#ifdef PFSTRIM
+/* Prints the last line of pfstrim and gives the return code for it. */
+static LONG TrimVerdict(void)
+{
+	if (trim.error)
+	{
+		guiMsg("TRIM failed (error %ld) after %lu blocks.\n", (long)trim.error, trim.blocks);
+		return RETURN_FAIL;
+	}
+	if (trim.done)
+	{
+		guiMsg(trim.test ? "TEST: %lu free blocks in %lu ranges, nothing sent.\n" :
+			"Trimmed %lu free blocks in %lu ranges.\n", trim.blocks, trim.ranges);
+		return RETURN_OK;
+	}
+	if (stats.numerrors && !trim.refused)
+		trim.refused = "run pfsdoctor REPAIR first";
+	if (trim.refused)
+	{
+		guiMsg("Nothing trimmed: %s.\n", trim.refused);
+		return RETURN_WARN;
+	}
+	if (aborting)
+	{
+		guiMsg("Stopped after %lu blocks.\n", trim.blocks);
+		return RETURN_WARN;
+	}
+	guiMsg("Nothing trimmed.\n");
+	return RETURN_FAIL;
+}
+
+int main(int argc, char *argv[])
+{
+	struct RDArgs *rdarg;
+	LONG args[ARGS_SIZE] = { 0 };
+
+	if (DOSBase->dl_lib.lib_Version < 37)		/* not that of exec: a CDTV has an older dos.library */
+		return RETURN_FAIL;
+	if (!(rdarg = ReadArgs(TEMPLATE, args, NULL)))
+	{
+		PrintFault(IoErr(), "pfstrim");
+		return RETURN_FAIL;
+	}
+
+	memset(&targetdevice, 0, sizeof(targetdevice));
+	strncpy(targetdevice.name, (char*)args[ARGS_DEVICE], sizeof(targetdevice.name) - 2);
+	if (targetdevice.name[0] && targetdevice.name[strlen(targetdevice.name) - 1] == ':')
+		targetdevice.name[strlen(targetdevice.name) - 1] = 0;
+
+	trim.test = args[ARGS_TEST] != 0;
+	mode = check;		/* before OpenVolume: the check writes nothing */
+	if (OpenVolume())
+	{
+		if (trim.test || TrimDevice())
+			StandardScan(SSF_CHECK|SSF_ANALYSE|SSF_GEN_BMMASK);
+		CloseVolume();
+	}
+
+	FreeArgs(rdarg);
+	return TrimVerdict();
+}
+#else
 int main(int argc, char *argv[])
 {
 	struct RDArgs *rdarg;
@@ -477,6 +557,7 @@ int main(int argc, char *argv[])
 	FreeArgs(rdarg);
 	return 0;
 }
+#endif
 
 void pfsfree(void *p)
 {
